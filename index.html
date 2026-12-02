@@ -2351,3 +2351,2024 @@ renderMain();fixStylist();renderStylists();
 })();
 </script>
 </body></html>
+<script>
+(() => {
+  'use strict';
+  const LS_KEY = 'peluqueria_caja_v1';
+  const DB_NAME = 'peluqueria_caja_db';
+  const DEFAULT_DATA = {
+    shopName: 'Mi peluquería',
+    stylists: [
+      { id: 's1', name: 'Ana' },
+      { id: 's2', name: 'Carlos' }
+    ],
+    services: [
+      { id: 'c1', name: 'Corte señora', cat: 'Corte', price: 22 },
+      { id: 'c2', name: 'Corte caballero', cat: 'Corte', price: 15 },
+      { id: 'c3', name: 'Corte niño', cat: 'Corte', price: 12 },
+      { id: 'c4', name: 'Arreglo barba', cat: 'Barba', price: 10 },
+      { id: 'c5', name: 'Corte + barba', cat: 'Barba', price: 22 },
+      { id: 'c6', name: 'Lavar y peinar', cat: 'Peinado', price: 18 },
+      { id: 'c7', name: 'Peinado recogido', cat: 'Peinado', price: 35 },
+      { id: 'c8', name: 'Tinte raíz', cat: 'Color', price: 32 },
+      { id: 'c9', name: 'Tinte completo', cat: 'Color', price: 45 },
+      { id: 'c10', name: 'Mechas / balayage', cat: 'Color', price: 65 },
+      { id: 'c11', name: 'Matiz / gloss', cat: 'Color', price: 20 },
+      { id: 'c12', name: 'Hidratación', cat: 'Tratamientos', price: 18 },
+      { id: 'c13', name: 'Keratina', cat: 'Tratamientos', price: 85 },
+      { id: 'c14', name: 'Champú', cat: 'Productos', price: 14 },
+      { id: 'c15', name: 'Mascarilla', cat: 'Productos', price: 18 }
+    ],
+    sales: [],
+    appointments: [],
+    clients: {},
+    expenses: [],
+    products: [
+      { id: 'p1', name: 'Tinte 6.0', stock: 8, min: 3, cost: 6.5 },
+      { id: 'p2', name: 'Oxidante 20v', stock: 4, min: 2, cost: 5.0 },
+      { id: 'p3', name: 'Champú neutro', stock: 3, min: 2, cost: 7.0 }
+    ],
+    moves: [],
+    closures: [],
+    media: {},
+    theme: { accent: '#17705E', mode: 'auto' },
+    cats: [],
+    lastStylist: 's1',
+    lastMethod: 'Efectivo',
+    nextTicket: 1
+  };
+  const METHODS = ['Efectivo', 'Tarjeta', 'Bizum'];
+
+  /* ---------- Utilidades ---------- */
+  const EUR = new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' });
+  const NUM = new Intl.NumberFormat('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const money = n => EUR.format((Math.round((Number(n) || 0) * 100) / 100) + 0);
+  const round2 = n => Math.round((Number(n) || 0) * 100) / 100;
+  const parseNum = s => {
+    const v = parseFloat(String(s || '').trim().replace(',', '.').replace(/[^\d.-]/g, ''));
+    return Number.isFinite(v) ? v : 0;
+  };
+  const todayKey = (d = new Date()) =>
+    d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  const timeStr = ts =>
+    new Date(ts).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+  const esc = s => String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const uid = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const $ = id => document.getElementById(id);
+
+  /* ---------- Almacenamiento duradero (IndexedDB + copia localStorage) ---------- */
+  const store = (() => {
+    let db = null;
+    const open = () => new Promise((res, rej) => {
+      if (!window.indexedDB) return rej(new Error('no-idb'));
+      const r = indexedDB.open(DB_NAME, 1);
+      r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains('kv')) r.result.createObjectStore('kv'); };
+      r.onsuccess = () => { db = r.result; res(db); };
+      r.onerror = () => rej(r.error);
+    });
+    const get = k => new Promise((res, rej) => {
+      const tx = db.transaction('kv', 'readonly');
+      const r = tx.objectStore('kv').get(k);
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    const put = (k, v) => new Promise((res, rej) => {
+      const tx = db.transaction('kv', 'readwrite');
+      tx.objectStore('kv').put(v, k);
+      tx.oncomplete = () => res();
+      tx.onerror = () => rej(tx.error);
+    });
+    return {
+      async load() {
+        let fromIdb = null, fromLs = null;
+        try { await open(); fromIdb = await get('state'); } catch {}
+        try { const raw = localStorage.getItem(LS_KEY); if (raw) fromLs = JSON.parse(raw); } catch {}
+        // Se conserva el estado con más actividad registrada si ambos existen
+        const score = d => !d ? -1 : ((d.sales?.length || 0) * 10 + (d.nextTicket || 1) + (d.appointments?.length || 0) * 5 + Object.keys(d.clients || {}).length * 3 + (d.expenses?.length || 0) * 2 + (d.moves?.length || 0));
+        return score(fromIdb) >= score(fromLs) ? fromIdb : fromLs;
+      },
+      async save(data) {
+        let ok = false;
+        try { if (!db) await open(); await put('state', data); ok = true; } catch {}
+        try { localStorage.setItem(LS_KEY, JSON.stringify(data)); ok = true; } catch {}
+        return ok;
+      }
+    };
+  })();
+
+  function normalize(raw) {
+    const base = structuredClone(DEFAULT_DATA);
+    if (!raw || typeof raw !== 'object') return base;
+    if (typeof raw.shopName === 'string' && raw.shopName.trim()) base.shopName = raw.shopName.trim();
+    if (Array.isArray(raw.stylists) && raw.stylists.length)
+      base.stylists = raw.stylists.filter(s => s && s.name).map(s => ({ id: s.id || uid('s'), name: String(s.name), color: s.color || '' }));
+    if (Array.isArray(raw.services))
+      base.services = raw.services.filter(s => s && s.name).map(s => ({
+        id: s.id || uid('c'), name: String(s.name), cat: String(s.cat || 'Otros'), price: round2(s.price),
+        consume: Array.isArray(s.consume) ? s.consume.filter(x => x && x.prodId && x.qty > 0).map(x => ({ prodId: String(x.prodId), qty: round2(x.qty) })) : []
+      }));
+    if (Array.isArray(raw.sales)) base.sales = raw.sales;
+    if (Array.isArray(raw.appointments)) base.appointments = raw.appointments;
+    if (raw.clients && typeof raw.clients === 'object') base.clients = raw.clients;
+    if (Array.isArray(raw.expenses)) base.expenses = raw.expenses;
+    if (Array.isArray(raw.products)) base.products = raw.products;
+    if (Array.isArray(raw.moves)) base.moves = raw.moves;
+    if (Array.isArray(raw.closures)) base.closures = raw.closures;
+    if (raw.media && typeof raw.media === 'object') base.media = raw.media;
+    if (raw.theme && typeof raw.theme === 'object') base.theme = { accent: raw.theme.accent || '#17705E', mode: raw.theme.mode || 'auto' };
+    if (Array.isArray(raw.cats)) base.cats = raw.cats.map(String).filter(Boolean);
+    for (const s of base.services) if (s.cat && !base.cats.includes(s.cat)) base.cats.push(s.cat);
+    if (raw.lastStylist) base.lastStylist = raw.lastStylist;
+    if (METHODS.includes(raw.lastMethod)) base.lastMethod = raw.lastMethod;
+    if (Number.isInteger(raw.nextTicket) && raw.nextTicket > 0) base.nextTicket = raw.nextTicket;
+    return base;
+  }
+
+  /* ---------- Estado ---------- */
+  let data = structuredClone(DEFAULT_DATA);
+  const ui = {
+    cat: 'Todas',
+    cart: [],              // { key, id, name, price, qty }
+    disc: '',
+    discType: 'pct',       // 'pct' | 'eur'
+    tip: '',
+    given: '',
+    stylistId: 's1',
+    client: '',
+    method: 'Efectivo',
+    apptId: '',
+    sheet: null,           // null | 'agenda' | 'clientes' | 'caja' | 'gastos' | 'stock' | 'analitica' | 'settings' | 'receipt' | 'free' | 'custom' | 'edit' | 'apptForm' | 'clientView' | 'clientForm' | 'expenseForm' | 'prodForm' | 'moveForm' | 'consumeForm' | 'photoView' | 'closeForm'
+    lastReceipt: null,
+    saveOk: true,
+    agendaDate: todayKey(),
+    agendaView: 'day',
+    agendaStylist: 'all',
+    agendaForm: null,
+    clientKey: '',
+    clientSearch: '',
+    clientForm: null,
+    expenseMonth: todayKey().slice(0, 7),
+    expenseForm: null,
+    prodForm: null,
+    moveForm: null,
+    consumeSid: '',
+    photoId: '',
+    closeForm: null,
+    snoozed: {},
+    analyticsPeriod: 'month',
+    analyticsChart: 'daily',
+    analyticsMetric: 'net',
+    analyticsSelected: null,
+    analyticsStylist: 'all',
+    analyticsOpen: false
+  };
+
+  let saveTimer = null;
+  function saveSoon() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(async () => {
+      ui.saveOk = await store.save(data);
+      renderStatus();
+    }, 120);
+  }
+  async function saveNow() {
+    clearTimeout(saveTimer);
+    ui.saveOk = await store.save(data);
+    renderStatus();
+  }
+
+  let toastTimer = null;
+  function toast(msg) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 2400);
+  }
+
+  /* ---------- Tema visual ---------- */
+  const ACCENTS = [
+    ['#17705E', '#4CC2A3', 'Salvia'],
+    ['#1E5FA8', '#5EA3F2', 'Azul'],
+    ['#7C3AED', '#B692F6', 'Violeta'],
+    ['#BE185D', '#F472B6', 'Frambuesa'],
+    ['#B45309', '#F59E0B', 'Ámbar'],
+    ['#334155', '#94A3B8', 'Pizarra']
+  ];
+  const STYLIST_COLORS = ['#17705E', '#2563EB', '#9333EA', '#DB2777', '#D97706', '#0891B2', '#4F46E5', '#65A30D'];
+  function stylistColor(s, idx) {
+    if (s && s.color) return s.color;
+    const i = idx != null ? idx : Math.max(0, data.stylists.findIndex(x => x.id === (s && s.id)));
+    return STYLIST_COLORS[i % STYLIST_COLORS.length];
+  }
+  function applyTheme() {
+    const t = data.theme || { accent: '#17705E', mode: 'auto' };
+    const root = document.documentElement;
+    if (t.mode === 'dark' || t.mode === 'light') root.dataset.theme = t.mode;
+    else delete root.dataset.theme;
+    const pair = ACCENTS.find(a => a[0] === t.accent) || ACCENTS[0];
+    const dark = t.mode === 'dark' || (t.mode !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    root.style.setProperty('--accent', dark ? pair[1] : pair[0]);
+    root.style.setProperty('--accent-ink', dark ? '#081713' : '#FFFFFF');
+  }
+  if (window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
+
+  /* ---------- Fotos y archivos (compresión en canvas + Blob) ---------- */
+  function fileToDataUrl(file, maxSide, quality = 0.8) {
+    return new Promise((res, rej) => {
+      const fr = new FileReader();
+      fr.onerror = () => rej(new Error('read'));
+      fr.onload = () => {
+        const img = new Image();
+        img.onerror = () => rej(new Error('img'));
+        img.onload = () => {
+          const w = img.naturalWidth || 1, h = img.naturalHeight || 1;
+          const k = Math.min(1, maxSide / Math.max(w, h));
+          const c = document.createElement('canvas');
+          c.width = Math.max(1, Math.round(w * k));
+          c.height = Math.max(1, Math.round(h * k));
+          const ctx = c.getContext('2d');
+          ctx.drawImage(img, 0, 0, c.width, c.height);
+          try {
+            const webp = c.toDataURL('image/webp', quality);
+            res(webp.startsWith('data:image/webp') ? webp : c.toDataURL('image/jpeg', quality));
+          } catch (e) { rej(e); }
+        };
+        img.src = fr.result;
+      };
+      fr.readAsDataURL(file);
+    });
+  }
+  function saveMedia(dataUrl, label = '') {
+    const id = uid('m');
+    data.media[id] = { id, data: dataUrl, ts: Date.now(), label };
+    return id;
+  }
+  function dropMedia(id) {
+    if (!id || id === 'logo') return;
+    if (data.media && data.media[id]) delete data.media[id];
+  }
+  function mediaSrc(id) { return (id && data.media && data.media[id] && data.media[id].data) || ''; }
+  function avatarHtml(c, sz = 34, fallbackName = '') {
+    const src = c && mediaSrc(c.avatarId);
+    const name = (c && c.name) || fallbackName || '?';
+    const ini = name.trim().split(/\s+/).slice(0, 2).map(w => w[0] || '').join('').toUpperCase() || '?';
+    if (src) return `<img class="avatar" src="${src}" alt="" style="width:${sz}px;height:${sz}px">`;
+    return `<span class="avatar" style="width:${sz}px;height:${sz}px;font-size:${Math.round(sz * 0.42)}px">${esc(ini)}</span>`;
+  }
+  function gcPrune() {
+    const used = new Set(['logo']);
+    for (const c of Object.values(data.clients || {})) {
+      if (c.avatarId) used.add(c.avatarId);
+      for (const p of (c.photos || [])) used.add(typeof p === 'string' ? p : p.id);
+    }
+    for (const e of (data.expenses || [])) if (e.receiptId) used.add(e.receiptId);
+    for (const id of Object.keys(data.media || {})) if (!used.has(id)) delete data.media[id];
+  }
+
+  /* ---------- Clientes y fichas técnicas ---------- */
+  const clientKey = name => String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  function getClient(name) {
+    const k = clientKey(name);
+    if (!k) return null;
+    if (!data.clients[k]) data.clients[k] = { name: String(name).trim(), phone: '', formula: '', allergies: '', notes: '', avatarId: '', photos: [] };
+    else if (String(name).trim().length > data.clients[k].name.length) data.clients[k].name = String(name).trim();
+    if (!Array.isArray(data.clients[k].photos)) data.clients[k].photos = [];
+    return data.clients[k];
+  }
+  function allClients() {
+    const map = new Map();
+    for (const [k, c] of Object.entries(data.clients || {})) {
+      map.set(k, { key: k, name: c.name || k, phone: c.phone || '', formula: c.formula || '', allergies: c.allergies || '', notes: c.notes || '', avatarId: c.avatarId || '', photos: c.photos || [], visits: 0, spent: 0, lastTs: 0, nextAppt: null });
+    }
+    for (const s of data.sales) {
+      if (s.voided) continue;
+      const k = clientKey(s.client);
+      if (!k) continue;
+      if (!map.has(k)) map.set(k, { key: k, name: s.client.trim(), phone: '', formula: '', allergies: '', notes: '', avatarId: '', photos: [], visits: 0, spent: 0, lastTs: 0, nextAppt: null });
+      const r = map.get(k);
+      r.visits += 1;
+      r.spent = round2(r.spent + s.total);
+      if (s.ts > r.lastTs) r.lastTs = s.ts;
+    }
+    const today = todayKey();
+    for (const a of data.appointments) {
+      const k = clientKey(a.client);
+      if (!k) continue;
+      if (!map.has(k)) map.set(k, { key: k, name: a.client.trim(), phone: a.phone || '', formula: '', allergies: '', notes: '', avatarId: '', photos: [], visits: 0, spent: 0, lastTs: 0, nextAppt: null });
+      const r = map.get(k);
+      if (!r.phone && a.phone) r.phone = a.phone;
+      if (a.status === 'pending' && a.date >= today) {
+        if (!r.nextAppt || (a.date + a.time) < (r.nextAppt.date + r.nextAppt.time)) r.nextAppt = a;
+      }
+    }
+    return [...map.values()].sort((a, b) => (b.lastTs - a.lastTs) || a.name.localeCompare(b.name, 'es'));
+  }
+  /* ---------- Stock y consumos ---------- */
+  const lowProducts = () => (data.products || []).filter(p => Number(p.stock) <= Number(p.min));
+  function addStockMove(prodId, delta, reason, ref = '') {
+    const p = (data.products || []).find(x => x.id === prodId);
+    if (!p || !delta) return;
+    p.stock = round2((Number(p.stock) || 0) + Number(delta));
+    data.moves.unshift({ id: uid('m'), ts: Date.now(), date: todayKey(), prodId: p.id, prodName: p.name, delta: round2(delta), after: p.stock, reason, ref });
+  }
+  function applySaleStock(sale, sign = -1) {
+    for (const l of (sale.lines || [])) {
+      const srv = data.services.find(s => s.id === l.id);
+      if (!srv || !Array.isArray(srv.consume)) continue;
+      for (const c of srv.consume) {
+        const qty = round2(c.qty * l.qty * sign);
+        if (qty) addStockMove(c.prodId, qty, sign < 0 ? 'Venta #' + sale.num : 'Anulación #' + sale.num, sale.id);
+      }
+    }
+  }
+
+  /* ---------- Recordatorios de citas próximas ---------- */
+  function dueReminders() {
+    const now = new Date();
+    const today = todayKey(now);
+    const curMin = now.getHours() * 60 + now.getMinutes();
+    return data.appointments.filter(a => {
+      if (a.status !== 'pending' || a.date !== today) return false;
+      const [hh, mm] = String(a.time || '').split(':').map(Number);
+      if (!Number.isFinite(hh)) return false;
+      const diff = (hh * 60 + (mm || 0)) - curMin;
+      if (diff < -10 || diff > 30) return false;
+      const snooze = ui.snoozed[a.id];
+      return !snooze || Date.now() >= snooze;
+    }).sort((a, b) => a.time.localeCompare(b.time));
+  }
+  function waLink(phone, text) {
+    const digits = String(phone || '').replace(/\D/g, '');
+    if (!digits) return '';
+    const num = digits.length === 9 ? '34' + digits : digits;
+    return 'https://wa.me/' + num + '?text=' + encodeURIComponent(text);
+  }
+  function renderReminders() {
+    const box = $('remind');
+    const due = dueReminders();
+    if (!due.length) { box.hidden = true; box.innerHTML = ''; return; }
+    box.hidden = false;
+    box.innerHTML = due.slice(0, 2).map(a => {
+      const msg = `Hola ${a.client}, te recordamos tu cita hoy a las ${a.time} en ${data.shopName}.`;
+      const wa = waLink(a.phone, msg);
+      return `<div class="rm">
+        <div><b>Cita a las ${esc(a.time)}</b> · ${esc(a.client)} <span class="small">(${esc(stylistName(a.stylistId))})</span></div>
+        <div class="acts">
+          <button class="btn" type="button" data-act="apptLoad" data-id="${a.id}">Cobrar</button>
+          ${wa ? `<a class="btn" href="${wa}" target="_blank" rel="noopener">WhatsApp</a>` : ''}
+          <button class="btn" type="button" data-act="snoozeAppt" data-id="${a.id}">Posponer 10 m</button>
+          <button class="btn" type="button" data-act="dismissAppt" data-id="${a.id}">Descartar</button>
+        </div>
+      </div>`;
+    }).join('');
+  }
+
+  /* ---------- Analítica financiera y operativa ---------- */
+  const shiftDate = (ymd, deltaDays) => {
+    const [y, m, d] = ymd.split('-').map(Number);
+    const dt = new Date(y, m - 1, d + deltaDays);
+    return todayKey(dt);
+  };
+  const shiftMonth = (ym, delta) => {
+    const [y, m] = ym.split('-').map(Number);
+    const dt = new Date(y, m - 1 + delta, 1);
+    return dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0');
+  };
+  const monthLabel = ym => {
+    const [y, m] = ym.split('-').map(Number);
+    return new Date(y, m - 1, 1).toLocaleDateString('es-ES', { month: 'long', year: 'numeric' });
+  };
+  function dateRange(period) {
+    const today = todayKey();
+    if (period === 'week') {
+      const start = shiftDate(today, -6);
+      return { start, end: today, prevStart: shiftDate(start, -7), prevEnd: shiftDate(start, -1), label: 'Últimos 7 días', prevLabel: '7 días anteriores' };
+    }
+    if (period === 'month') {
+      const ym = today.slice(0, 7);
+      const prevYm = shiftMonth(ym, -1);
+      const day = today.slice(8, 10);
+      return { start: ym + '-01', end: today, prevStart: prevYm + '-01', prevEnd: prevYm + '-' + day, label: 'Este mes', prevLabel: 'Mismo tramo mes ant.' };
+    }
+    if (period === 'quarter') {
+      const start = shiftDate(today, -89);
+      return { start, end: today, prevStart: shiftDate(start, -90), prevEnd: shiftDate(start, -1), label: 'Últimos 90 días', prevLabel: '90 días anteriores' };
+    }
+    const y = today.slice(0, 4);
+    const py = String(Number(y) - 1);
+    return { start: y + '-01-01', end: today, prevStart: py + '-01-01', prevEnd: py + today.slice(4), label: 'Año ' + y, prevLabel: 'Mismo tramo ' + py };
+  }
+  function computeAnalytics() {
+    const r = dateRange(ui.analyticsPeriod);
+    const st = ui.analyticsStylist;
+    const matchSt = s => st === 'all' || s.stylistId === st;
+    const active = data.sales.filter(s => !s.voided && matchSt(s));
+    const curSales = active.filter(s => s.date >= r.start && s.date <= r.end);
+    const prevSales = active.filter(s => s.date >= r.prevStart && s.date <= r.prevEnd);
+    const curExp = st === 'all' ? (data.expenses || []).filter(e => e.date >= r.start && e.date <= r.end) : [];
+    const prevExp = st === 'all' ? (data.expenses || []).filter(e => e.date >= r.prevStart && e.date <= r.prevEnd) : [];
+
+    const sumSales = arr => round2(arr.reduce((a, s) => a + s.total, 0));
+    const sumTips = arr => round2(arr.reduce((a, s) => a + (s.tip || 0), 0));
+    const sumExp = arr => round2(arr.reduce((a, e) => a + e.amount, 0));
+
+    const rev = sumSales(curSales), prevRev = sumSales(prevSales);
+    const exp = sumExp(curExp), prevExpTot = sumExp(prevExp);
+    const net = round2(rev - exp), prevNet = round2(prevRev - prevExpTot);
+    const tips = sumTips(curSales);
+    const tickets = curSales.length;
+    const avg = tickets ? round2(rev / tickets) : 0;
+    const prevAvg = prevSales.length ? round2(prevRev / prevSales.length) : 0;
+
+    // Serie de los últimos 14 días (ingresos vs gastos)
+    const today = todayKey();
+    const daily = [];
+    for (let i = 13; i >= 0; i--) {
+      const d = shiftDate(today, -i);
+      const s = active.filter(x => x.date === d);
+      const e = st === 'all' ? (data.expenses || []).filter(x => x.date === d) : [];
+      const rDay = sumSales(s), eDay = sumExp(e);
+      daily.push({ key: d, label: d.slice(8, 10) + '/' + d.slice(5, 7), rev: rDay, exp: eDay, net: round2(rDay - eDay), count: s.length });
+    }
+
+    // Serie de los últimos 6 meses (ingresos vs gastos)
+    const curYm = today.slice(0, 7);
+    const monthly = [];
+    for (let i = 5; i >= 0; i--) {
+      const ym = shiftMonth(curYm, -i);
+      const s = active.filter(x => x.date.startsWith(ym));
+      const e = st === 'all' ? (data.expenses || []).filter(x => x.date.startsWith(ym)) : [];
+      const rM = sumSales(s), eM = sumExp(e);
+      const shortM = new Date(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)) - 1, 1).toLocaleDateString('es-ES', { month: 'short' });
+      monthly.push({ key: ym, label: shortM, rev: rM, exp: eM, net: round2(rM - eM), count: s.length });
+    }
+
+    // Ingresos por categoría de servicio
+    const catOf = new Map(data.services.map(s => [s.id, s.cat]));
+    const byCatMap = new Map();
+    const bySrvMap = new Map();
+    for (const s of curSales) {
+      const lineGross = (s.lines || []).reduce((a, l) => a + l.price * l.qty, 0);
+      const ratio = lineGross > 0 ? Math.max(0, (s.total - (s.tip || 0)) / lineGross) : 1;
+      for (const l of (s.lines || [])) {
+        const val = round2(l.price * l.qty * ratio);
+        const cat = catOf.get(l.id) || 'Otros';
+        byCatMap.set(cat, round2((byCatMap.get(cat) || 0) + val));
+        const cur = bySrvMap.get(l.name) || { name: l.name, qty: 0, total: 0 };
+        cur.qty += l.qty;
+        cur.total = round2(cur.total + val);
+        bySrvMap.set(l.name, cur);
+      }
+    }
+    const byCat = [...byCatMap.entries()].map(([name, total]) => ({ name, total })).sort((a, b) => b.total - a.total);
+    const topServices = [...bySrvMap.values()].sort((a, b) => b.total - a.total).slice(0, 6);
+
+    // Por estilista (en el periodo completo, sin filtrar por estilista)
+    const periodSalesAll = data.sales.filter(s => !s.voided && s.date >= r.start && s.date <= r.end);
+    const byStylist = data.stylists.map(sty => {
+      const list = periodSalesAll.filter(s => s.stylistId === sty.id);
+      const tot = sumSales(list);
+      return { id: sty.id, name: sty.name, count: list.length, total: tot, tips: sumTips(list), avg: list.length ? round2(tot / list.length) : 0 };
+    }).sort((a, b) => b.total - a.total);
+
+    // Gastos por categoría
+    const byExpMap = new Map();
+    for (const e of curExp) byExpMap.set(e.cat || 'Otros', round2((byExpMap.get(e.cat || 'Otros') || 0) + e.amount));
+    const byExpCat = [...byExpMap.entries()].map(([name, total]) => ({ name, total })).sort((a, b) => b.total - a.total);
+
+    // Retención de clientes en el periodo
+    const firstVisit = new Map();
+    for (const s of data.sales) {
+      if (s.voided) continue;
+      const k = clientKey(s.client);
+      if (!k) continue;
+      if (!firstVisit.has(k) || s.date < firstVisit.get(k)) firstVisit.set(k, s.date);
+    }
+    const periodClients = new Set(curSales.map(s => clientKey(s.client)).filter(Boolean));
+    let returning = 0, fresh = 0;
+    for (const k of periodClients) {
+      if (firstVisit.get(k) < r.start) returning++; else fresh++;
+    }
+    const apptsPeriod = data.appointments.filter(a => a.date >= r.start && a.date <= r.end && (st === 'all' || a.stylistId === st));
+    const cancelled = apptsPeriod.filter(a => a.status === 'cancelled').length;
+
+    return { r, rev, prevRev, exp, prevExpTot, net, prevNet, tips, tickets, avg, prevAvg, daily, monthly, byCat, topServices, byStylist, byExpCat, returning, fresh, apptsTotal: apptsPeriod.length, cancelled };
+  }
+  function deltaHtml(cur, prev, invert = false) {
+    if (!prev && !cur) return '<span class="delta">Sin cambios</span>';
+    if (!prev) return '<span class="delta up">+100% vs periodo ant.</span>';
+    const pct = Math.round(((cur - prev) / Math.abs(prev)) * 100);
+    const up = invert ? pct <= 0 : pct >= 0;
+    const sign = pct > 0 ? '+' : '';
+    return `<span class="delta ${up ? 'up' : 'down'}">${sign}${pct}% vs periodo ant.</span>`;
+  }
+  function barsChartSvg(rows, kind) {
+    const W = 360, H = 178, L = 42, R = 8, T = 12, B = 24;
+    const pw = W - L - R, ph = H - T - B;
+    const maxVal = Math.max(10, ...rows.map(r => Math.max(r.rev, r.exp)));
+    const step = maxVal <= 50 ? 10 : maxVal <= 200 ? 50 : maxVal <= 500 ? 100 : maxVal <= 2000 ? 500 : 1000;
+    const top = Math.ceil(maxVal / step) * step;
+    const ticks = [0, round2(top / 2), top];
+    const yOf = v => T + ph - (v / top) * ph;
+    const n = rows.length || 1;
+    const slot = pw / n;
+    const bw = Math.max(3, Math.min(18, (slot - 5) / 2));
+
+    let grid = '';
+    for (const tv of ticks) {
+      const y = yOf(tv).toFixed(1);
+      grid += `<line class="gl" x1="${L}" x2="${W - R}" y1="${y}" y2="${y}"/>`;
+      grid += `<text x="${L - 5}" y="${(Number(y) + 3).toFixed(1)}" text-anchor="end">${tv >= 1000 ? (tv / 1000).toFixed(1).replace('.0', '') + 'k' : tv}€</text>`;
+    }
+    grid += `<line class="ax" x1="${L}" x2="${W - R}" y1="${T + ph}" y2="${T + ph}"/>`;
+
+    let bars = '';
+    rows.forEach((r, i) => {
+      const cx = L + slot * i + slot / 2;
+      const sel = ui.analyticsSelected && ui.analyticsSelected.kind === kind && ui.analyticsSelected.key === r.key;
+      if (sel) bars += `<rect class="sel" x="${(L + slot * i + 1).toFixed(1)}" y="${T}" width="${(slot - 2).toFixed(1)}" height="${ph}" rx="4"/>`;
+      const h1 = (r.rev / top) * ph;
+      const h2 = (r.exp / top) * ph;
+      bars += `<rect class="b1" x="${(cx - bw - 1).toFixed(1)}" y="${(T + ph - h1).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(h1, r.rev > 0 ? 2 : 0).toFixed(1)}" rx="2"/>`;
+      bars += `<rect class="b2" x="${(cx + 1).toFixed(1)}" y="${(T + ph - h2).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(h2, r.exp > 0 ? 2 : 0).toFixed(1)}" rx="2"/>`;
+      if (n <= 7 || i % 2 === 0 || i === n - 1) {
+        bars += `<text x="${cx.toFixed(1)}" y="${H - 7}" text-anchor="middle">${esc(r.label)}</text>`;
+      }
+      bars += `<rect class="hit" data-act="chartPick" data-kind="${kind}" data-key="${r.key}" x="${(L + slot * i).toFixed(1)}" y="${T}" width="${slot.toFixed(1)}" height="${ph}"/>`;
+    });
+    return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Gráfico comparativo de ingresos y gastos">${grid}${bars}</svg>`;
+  }
+
+  /* ---------- Cálculos del ticket y del día ---------- */
+  function calcTicket() {
+    const subtotal = round2(ui.cart.reduce((a, l) => a + l.price * l.qty, 0));
+    const rawDisc = Math.max(0, parseNum(ui.disc));
+    const discount = ui.discType === 'pct'
+      ? round2(subtotal * Math.min(100, rawDisc) / 100)
+      : round2(Math.min(subtotal, rawDisc));
+    const tip = round2(Math.max(0, parseNum(ui.tip)));
+    const total = round2(Math.max(0, subtotal - discount) + tip);
+    const given = round2(Math.max(0, parseNum(ui.given)));
+    const hasGiven = String(ui.given).trim() !== '';
+    const change = ui.method === 'Efectivo' && hasGiven ? round2(given - total) : null;
+    return { subtotal, discount, tip, total, given, hasGiven, change };
+  }
+
+  function todayStats() {
+    const key = todayKey();
+    const list = data.sales.filter(s => s.date === key);
+    const valid = list.filter(s => !s.voided);
+    const byMethod = { Efectivo: 0, Tarjeta: 0, Bizum: 0 };
+    const byStylist = new Map(data.stylists.map(s => [s.id, { name: s.name, count: 0, total: 0, tips: 0 }]));
+    let total = 0, tips = 0, discounts = 0;
+    for (const s of valid) {
+      total = round2(total + s.total);
+      tips = round2(tips + (s.tip || 0));
+      discounts = round2(discounts + (s.discount || 0));
+      byMethod[s.method] = round2((byMethod[s.method] || 0) + s.total);
+      const st = byStylist.get(s.stylistId) || { name: s.stylistName || '—', count: 0, total: 0, tips: 0 };
+      st.count += 1;
+      st.total = round2(st.total + s.total);
+      st.tips = round2(st.tips + (s.tip || 0));
+      byStylist.set(s.stylistId, st);
+    }
+    const expList = (data.expenses || []).filter(e => e.date === key);
+    const expenses = round2(expList.reduce((a, e) => a + e.amount, 0));
+    const cashExpenses = round2(expList.filter(e => e.method === 'Efectivo').reduce((a, e) => a + e.amount, 0));
+    return { key, list, valid, total, tips, discounts, expenses, cashExpenses, net: round2(total - expenses), byMethod, byStylist: [...byStylist.values()] };
+  }
+
+  /* ---------- Renderizado ---------- */
+  function categories() {
+    const set = new Set(data.cats || []);
+    for (const s of data.services) if (s.cat) set.add(s.cat);
+    return ['Todas', ...set];
+  }
+
+  function renderStatus() {
+    $('shop').textContent = data.shopName;
+    const lg = $('logo');
+    const lsrc = mediaSrc('logo');
+    if (lsrc) { lg.src = lsrc; lg.hidden = false; } else { lg.hidden = true; lg.removeAttribute('src'); }
+    const el = $('link');
+    const d = new Date().toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric', month: 'short' });
+    if (ui.saveOk) {
+      el.textContent = d + ' · Guardado en este dispositivo';
+      el.className = 'link';
+    } else {
+      el.textContent = 'Sin permiso para guardar · Exporta copia en Ajustes';
+      el.className = 'link bad';
+    }
+    const today = todayKey();
+    const pendingToday = data.appointments.filter(a => a.date === today && a.status === 'pending').length;
+    const b = $('agBadge');
+    b.hidden = pendingToday === 0;
+    b.textContent = String(pendingToday);
+    const low = lowProducts().length;
+    const sb = $('stBadge');
+    sb.hidden = low === 0;
+    sb.textContent = String(low);
+    const dl = $('dlClients');
+    if (dl) dl.innerHTML = allClients().map(c => `<option value="${esc(c.name)}">`).join('');
+  }
+
+  function renderKpis() {
+    const st = todayStats();
+    const netCls = st.net < 0 ? ' style="color:var(--bad)"' : '';
+    $('kpis').innerHTML = `
+      <div class="kpi main"><span>Neto hoy</span><b${netCls}>${money(st.net)}</b></div>
+      <div class="kpi"><span>Caja</span><b>${money(st.total)}</b></div>
+      <div class="kpi"><span>Gastos</span><b>${money(st.expenses)}</b></div>
+      <div class="kpi"><span>Tickets</span><b>${st.valid.length}</b></div>`;
+  }
+
+  function renderCats() {
+    const cats = categories();
+    if (!cats.includes(ui.cat)) ui.cat = 'Todas';
+    $('cats').innerHTML = cats.map(c =>
+      `<button class="chip" type="button" data-act="cat" data-cat="${esc(c)}" aria-pressed="${ui.cat === c}">${esc(c)}</button>`
+    ).join('');
+  }
+
+  function renderGrid() {
+    const qtyById = new Map();
+    for (const l of ui.cart) if (l.id) qtyById.set(l.id, (qtyById.get(l.id) || 0) + l.qty);
+    const items = data.services.filter(s => ui.cat === 'Todas' || s.cat === ui.cat);
+    const tiles = items.map(s => {
+      const q = qtyById.get(s.id) || 0;
+      return `<button class="tile" type="button" data-act="add" data-id="${esc(s.id)}">
+        ${q ? `<span class="qty num">${q}</span>` : ''}
+        <span class="nm">${esc(s.name)}</span>
+        <span class="pr num">${money(s.price)}</span>
+      </button>`;
+    });
+    tiles.push(`<button class="tile free" type="button" data-act="free">
+      <span class="nm">+ Importe libre</span>
+      <span class="pr">Otro precio</span>
+    </button>`);
+    $('grid').innerHTML = tiles.join('');
+  }
+
+  function renderControls() {
+    const sel = $('fStylist');
+    if (!data.stylists.some(s => s.id === ui.stylistId)) ui.stylistId = data.stylists[0]?.id || '';
+    sel.innerHTML = data.stylists.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
+    sel.value = ui.stylistId;
+    if ($('fClient').value !== ui.client) $('fClient').value = ui.client;
+    if ($('fDisc').value !== ui.disc) $('fDisc').value = ui.disc;
+    $('btnDiscType').textContent = ui.discType === 'pct' ? '%' : '€';
+    if ($('fTip').value !== ui.tip) $('fTip').value = ui.tip;
+    if ($('fGiven').value !== ui.given) $('fGiven').value = ui.given;
+
+    $('methods').innerHTML = METHODS.map(m =>
+      `<button type="button" data-act="method" data-m="${m}" aria-pressed="${ui.method === m}">${m}</button>`
+    ).join('');
+    const cash = ui.method === 'Efectivo';
+    $('cashBox').hidden = !cash;
+    $('payrow').classList.toggle('nocash', !cash);
+  }
+
+  function renderTicket() {
+    const bar = $('abar');
+    const linked = ui.apptId && data.appointments.find(a => a.id === ui.apptId);
+    if (linked) {
+      bar.hidden = false;
+      bar.innerHTML = `<span>Cita ${esc(linked.time)} · ${esc(linked.client)}${linked.note ? ' · ' + esc(linked.note) : ''}</span>
+        <button type="button" data-act="unlinkAppt">Desvincular</button>`;
+    } else {
+      ui.apptId = '';
+      bar.hidden = true;
+      bar.innerHTML = '';
+    }
+
+    const linesEl = $('lines');
+    if (!ui.cart.length) {
+      linesEl.innerHTML = '<div class="hint">Toca un servicio arriba para empezar el ticket</div>';
+    } else {
+      linesEl.innerHTML = ui.cart.map(l => `
+        <div class="line">
+          <span class="ln">${esc(l.name)}</span>
+          <span class="step">
+            <button type="button" data-act="dec" data-key="${esc(l.key)}" aria-label="Quitar uno">−</button>
+            <b>${l.qty}</b>
+            <button type="button" data-act="inc" data-key="${esc(l.key)}" aria-label="Añadir uno">+</button>
+          </span>
+          <span class="lp">${money(l.price * l.qty)}</span>
+        </div>`).join('');
+    }
+
+    const c = calcTicket();
+    const parts = [`Subtotal ${money(c.subtotal)}`];
+    if (c.discount > 0) parts.push(`Dto −${money(c.discount)}`);
+    if (c.tip > 0) parts.push(`Propina +${money(c.tip)}`);
+    $('tSmall').textContent = parts.join(' · ');
+    $('tTotal').textContent = money(c.total);
+
+    const ch = $('tChange');
+    if (c.change !== null && ui.cart.length) {
+      ch.hidden = false;
+      if (c.change >= 0) {
+        ch.className = 'change';
+        ch.textContent = `Cambio a devolver: ${money(c.change)}`;
+      } else {
+        ch.className = 'change short';
+        ch.textContent = `Faltan ${money(-c.change)}`;
+      }
+    } else {
+      ch.hidden = true;
+    }
+
+    const q = $('quick');
+    if (ui.method === 'Efectivo' && ui.cart.length && c.total > 0) {
+      const bills = [5, 10, 20, 50, 100];
+      const opts = [c.total];
+      for (const b of bills) if (b > c.total && opts.length < 4) opts.push(b);
+      const next10 = Math.ceil(c.total / 10) * 10;
+      if (next10 > c.total && !opts.includes(next10) && opts.length < 4) opts.push(next10);
+      q.innerHTML = opts.map(v =>
+        `<button type="button" data-act="given" data-v="${v}">${v === c.total ? 'Justo ' + money(v) : money(v)}</button>`
+      ).join('');
+    } else {
+      q.innerHTML = '';
+    }
+
+    $('btnPay').disabled = ui.cart.length === 0;
+  }
+
+  function renderAll() {
+    applyTheme();
+    renderStatus();
+    renderKpis();
+    renderCats();
+    renderGrid();
+    renderControls();
+    renderTicket();
+    renderReminders();
+  }
+  /* ---------- Hojas (Caja, Ajustes, Recibo, Importe libre) ---------- */
+  function openSheet(name) {
+    ui.sheet = name;
+    renderSheet();
+  }
+  function closeSheet() {
+    ui.sheet = null;
+    $('layer').innerHTML = '';
+  }
+
+  function renderSheet() {
+    const layer = $('layer');
+    if (!ui.sheet) { layer.innerHTML = ''; return; }
+
+    let body = '';
+    if (ui.sheet === 'caja') {
+      const st = todayStats();
+      const closesToday = (data.closures || []).filter(c => c.date === st.key);
+      const rowsMethod = METHODS.map(m =>
+        `<div class="row"><span>${m}</span><b>${money(st.byMethod[m] || 0)}</b></div>`).join('');
+      const rowsStylist = st.byStylist.map(x =>
+        `<div class="row"><span>${esc(x.name)} <span class="muted small">(${x.count} tickets${x.tips ? ', propinas ' + money(x.tips) : ''})</span></span><b>${money(x.total)}</b></div>`).join('');
+      const salesHtml = st.list.length ? [...st.list].reverse().map(s => `
+        <div class="sale${s.voided ? ' void' : ''}">
+          <div class="row">
+            <span><b>#${s.num}</b> · ${timeStr(s.ts)} · ${esc(s.stylistName)}${s.client ? ' · ' + esc(s.client) : ''}</span>
+            <b>${money(s.total)}</b>
+          </div>
+          <div class="row small muted">
+            <span>${esc(s.lines.map(l => (l.qty > 1 ? l.qty + '× ' : '') + l.name).join(', '))} (${s.method}${s.tip ? ', +' + money(s.tip) + ' prop.' : ''})</span>
+            ${s.voided ? '<span>ANULADO</span>' : `<button type="button" class="btn sm danger" data-act="void" data-id="${esc(s.id)}">Anular</button>`}
+          </div>
+        </div>`).join('') : '<div class="muted">Aún no hay cobros hoy.</div>';
+
+      body = `
+        <div class="sh"><h2>Caja de hoy</h2><div style="display:flex;gap:6px"><button class="btn primary sm" type="button" data-act="openClose">Cerrar caja</button><button class="btn sm" type="button" data-act="close">Cerrar</button></div></div>
+        <div class="card num">
+          <div class="row big"><span>Total cobrado (${st.valid.length})</span><b>${money(st.total)}</b></div>
+          ${st.expenses ? `<div class="row"><span>Gastos del día</span><b style="color:var(--bad)">−${money(st.expenses)}</b></div>` : ''}
+          <div class="row"><span><b>Resultado neto del día</b></span><b style="color:${st.net >= 0 ? 'var(--good)' : 'var(--bad)'}">${money(st.net)}</b></div>
+          <div class="row muted"><span>Efectivo esperado en cajón</span><span>${money(round2((st.byMethod.Efectivo || 0) - st.cashExpenses))}</span></div>
+          <div class="row muted"><span>Propinas incluidas</span><span>${money(st.tips)}</span></div>
+          <div class="row muted"><span>Descuentos aplicados</span><span>${money(st.discounts)}</span></div>
+        </div>
+        <div class="card num"><h3>Por forma de pago</h3>${rowsMethod}</div>
+        <div class="card num"><h3>Por estilista</h3>${rowsStylist}</div>
+        ${closesToday.length ? `<div class="card num"><h3>Arqueos registrados hoy</h3>${closesToday.map(c => `<div class="row"><span>${timeStr(c.ts)} · Contado ${money(c.counted)} (esp. ${money(c.expected)})</span><b style="color:${c.diff === 0 ? 'var(--good)' : c.diff > 0 ? 'var(--accent)' : 'var(--bad)'}">${c.diff >= 0 ? '+' : ''}${money(c.diff)}</b></div>${c.note ? `<div class="small muted">${esc(c.note)}</div>` : ''}`).join('')}</div>` : ''}
+        <div class="card num">
+          <div class="row"><h3>Tickets de hoy</h3><button class="btn sm" type="button" data-act="csv">Exportar CSV</button></div>
+          ${salesHtml}
+        </div>`;
+    } else if (ui.sheet === 'receipt' && ui.lastReceipt) {
+      const r = ui.lastReceipt;
+      body = `
+        <div class="sh"><h2>Cobrado · Ticket #${r.num}</h2><button class="btn sm" type="button" data-act="close">Listo</button></div>
+        <div class="card num" style="text-align:center;padding:16px">
+          <div class="muted">${esc(data.shopName)} · ${timeStr(r.ts)}</div>
+          <div class="big-total">${money(r.total)}</div>
+          <div>${esc(r.method)}${r.change !== null && r.change > 0 ? ` · Cambio <b>${money(r.change)}</b>` : ''}</div>
+        </div>
+        <div class="card num">
+          <div class="row"><span>Estilista</span><b>${esc(r.stylistName)}</b></div>
+          ${r.client ? `<div class="row"><span>Cliente</span><b>${esc(r.client)}</b></div>` : ''}
+          ${r.lines.map(l => `<div class="row"><span>${l.qty}× ${esc(l.name)}</span><span>${money(l.price * l.qty)}</span></div>`).join('')}
+          ${r.discount ? `<div class="row muted"><span>Descuento</span><span>−${money(r.discount)}</span></div>` : ''}
+          ${r.tip ? `<div class="row muted"><span>Propina</span><span>+${money(r.tip)}</span></div>` : ''}
+        </div>
+        <button class="btn primary" type="button" data-act="close">Nuevo ticket</button>`;
+    } else if (ui.sheet === 'free') {
+      body = `
+        <div class="sh"><h2>Importe libre</h2><button class="btn sm" type="button" data-act="close">Cancelar</button></div>
+        <form class="card" id="frmFree">
+          <label class="fld">Concepto<input name="name" placeholder="Ej. Arreglo especial" autocomplete="off"></label>
+          <label class="fld">Importe (€)<input name="price" inputmode="decimal" placeholder="0,00" required autocomplete="off"></label>
+          <button class="btn primary" type="submit">Añadir al ticket</button>
+        </form>`;
+    } else if (ui.sheet === 'settings') {
+      const catOpts = categories().filter(c => c !== 'Todas').map(c => `<option value="${esc(c)}">`).join('');
+      const srvRows = data.services.map((s, i) => `
+        <div class="erow">
+          <input data-srv="${i}" data-f="name" value="${esc(s.name)}" aria-label="Nombre">
+          <input data-srv="${i}" data-f="price" inputmode="decimal" value="${NUM.format(s.price)}" aria-label="Precio">
+          <span class="ud">
+            <button type="button" data-act="moveSrv" data-i="${i}" data-d="-1" ${i === 0 ? 'disabled' : ''} aria-label="Subir">▲</button>
+            <button type="button" data-act="moveSrv" data-i="${i}" data-d="1" ${i === data.services.length - 1 ? 'disabled' : ''} aria-label="Bajar">▼</button>
+          </span>
+          <button class="x" type="button" data-act="delSrv" data-i="${i}" aria-label="Eliminar">×</button>
+        </div>`).join('');
+      const stRows = data.stylists.map((s, i) => `
+        <div class="erow st">
+          <div style="display:flex;align-items:center;gap:6px"><input type="color" value="${stylistColor(s, i)}" data-stcolor="${i}" aria-label="Color" style="width:34px;height:34px;padding:2px;border-radius:8px;border:1px solid var(--line);background:var(--bg);flex:none"><input data-st="${i}" value="${esc(s.name)}" aria-label="Estilista"></div>
+          <div style="display:flex;gap:4px">
+            <span class="ud h">
+              <button type="button" data-act="moveSt" data-i="${i}" data-d="-1" ${i === 0 ? 'disabled' : ''} aria-label="Subir">▲</button>
+              <button type="button" data-act="moveSt" data-i="${i}" data-d="1" ${i === data.stylists.length - 1 ? 'disabled' : ''} aria-label="Bajar">▼</button>
+            </span>
+            <button class="x" type="button" data-act="delSt" data-i="${i}" aria-label="Eliminar">×</button>
+          </div>
+        </div>`).join('');
+      body = `
+        <div class="sh"><h2>Ajustes</h2><button class="btn sm" type="button" data-act="close">Listo</button></div>
+        <div class="card">
+          <h3>Apariencia</h3>
+          <div class="seg2" role="group" aria-label="Modo de color">
+            <button type="button" data-act="themeMode" data-m="auto" aria-pressed="${(data.theme?.mode || 'auto') === 'auto'}">Auto</button>
+            <button type="button" data-act="themeMode" data-m="light" aria-pressed="${data.theme?.mode === 'light'}">Claro</button>
+            <button type="button" data-act="themeMode" data-m="dark" aria-pressed="${data.theme?.mode === 'dark'}">Oscuro</button>
+          </div>
+          <div class="pal">${ACCENTS.map(a => `<button type="button" class="sw${(data.theme?.accent || '#17705E') === a[0] ? ' on' : ''}" data-act="themeAccent" data-c="${a[0]}" style="background:${a[0]}" aria-label="${a[2]}" title="${a[2]}"></button>`).join('')}</div>
+        </div>
+        <div class="card">
+          <h3>Peluquería</h3>
+          <label class="fld">Nombre<input id="setShop" value="${esc(data.shopName)}"></label>
+          <div class="row" style="align-items:center">
+            <span class="small muted">Logotipo${mediaSrc('logo') ? ' guardado' : ''}</span>
+            <div style="display:flex;gap:6px">
+              <label class="btn sm" style="display:inline-flex;align-items:center">Subir logo<input type="file" accept="image/*" id="inLogo" hidden></label>
+              ${mediaSrc('logo') ? '<button class="btn sm danger" type="button" data-act="delLogo">Quitar</button>' : ''}
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Estilistas</h3>
+          ${stRows}
+          <form class="erow st" id="frmAddSt">
+            <input name="name" placeholder="Nuevo estilista" required>
+            <button class="btn sm" type="submit">Añadir</button>
+          </form>
+        </div>
+        <div class="card">
+          <h3>Categorías</h3>
+          <div class="small muted">Ordena las pestañas del catálogo.</div>
+          ${(data.cats || []).map((c, i) => `
+            <div class="erow cr">
+              <input data-catidx="${i}" value="${esc(c)}" aria-label="Categoría">
+              <span class="ud h">
+                <button type="button" data-act="moveCat" data-i="${i}" data-d="-1" ${i === 0 ? 'disabled' : ''} aria-label="Subir">▲</button>
+                <button type="button" data-act="moveCat" data-i="${i}" data-d="1" ${i === data.cats.length - 1 ? 'disabled' : ''} aria-label="Bajar">▼</button>
+              </span>
+              <button class="x" type="button" data-act="delCat" data-i="${i}" aria-label="Eliminar">×</button>
+            </div>`).join('')}
+          <form class="erow st" id="frmAddCat">
+            <input name="name" placeholder="Nueva categoría" required>
+            <button class="btn sm" type="submit">Añadir</button>
+          </form>
+        </div>
+        <div class="card">
+          <h3>Servicios y precios</h3>
+          ${srvRows}
+          <form class="card" id="frmAddSrv" style="padding:8px;background:var(--bg)">
+            <div class="two">
+              <input name="name" placeholder="Servicio" required style="height:36px;padding:0 8px;border-radius:8px;border:1px solid var(--line);background:var(--surface)">
+              <input name="price" inputmode="decimal" placeholder="Precio €" required style="height:36px;padding:0 8px;border-radius:8px;border:1px solid var(--line);background:var(--surface)">
+            </div>
+            <div class="two">
+              <input name="cat" list="dlCats" placeholder="Categoría (ej. Corte)" style="height:36px;padding:0 8px;border-radius:8px;border:1px solid var(--line);background:var(--surface)">
+              <button class="btn sm primary" type="submit">Añadir servicio</button>
+            </div>
+            <datalist id="dlCats">${catOpts}</datalist>
+          </form>
+        </div>
+        <div class="card">
+          <h3>Copia de seguridad</h3>
+          <div class="two">
+            <button class="btn sm" type="button" data-act="backup">Descargar copia</button>
+            <label class="btn sm" style="display:inline-flex;align-items:center;justify-content:center">Restaurar copia<input type="file" accept="application/json" id="inRestore" hidden></label>
+          </div>
+          <div class="small muted">La copia incluye ventas, agenda, fichas con fotos, recibos, gastos, stock y arqueos en un solo archivo.</div>
+        </div>`;
+    } else if (ui.sheet === 'agenda') {
+      const today = todayKey();
+      const fmtDay = ymd => {
+        const [y, m, d] = ymd.split('-').map(Number);
+        return new Date(y, m - 1, d).toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' });
+      };
+      const weekDates = ymd => {
+        const [y, m, d] = ymd.split('-').map(Number);
+        const dt = new Date(y, m - 1, d);
+        const mon = new Date(y, m - 1, d - ((dt.getDay() + 6) % 7));
+        return Array.from({ length: 7 }, (_, i) => todayKey(new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + i)));
+      };
+      const days = weekDates(ui.agendaDate);
+      const stFilter = ui.agendaStylist;
+      const matchSt = a => stFilter === 'all' || a.stylistId === stFilter;
+      const durOf = a => {
+        if (Number(a.dur) > 0) return Number(a.dur);
+        return Math.max(30, (a.serviceIds || []).length * 30);
+      };
+      const timeMin = t => { const [h, m] = String(t || '09:00').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
+      const layoutCol = list => {
+        const items = list.map(a => ({ a, s: timeMin(a.time), e: timeMin(a.time) + durOf(a), col: 0, cols: 1 })).sort((x, y) => x.s - y.s || x.e - y.e);
+        const clusters = [];
+        for (const it of items) {
+          let cl = clusters.find(c => it.s < c.end);
+          if (!cl) { cl = { items: [], end: it.e }; clusters.push(cl); }
+          cl.items.push(it);
+          if (it.e > cl.end) cl.end = it.e;
+        }
+        for (const cl of clusters) {
+          const ends = [];
+          for (const it of cl.items) {
+            let c = ends.findIndex(e => e <= it.s);
+            if (c < 0) { c = ends.length; ends.push(0); }
+            it.col = c;
+            ends[c] = it.e;
+          }
+          for (const it of cl.items) it.cols = ends.length;
+        }
+        return items;
+      };
+      const H0 = 8, H1 = 21, PPM = ui.agendaView === 'week' ? 0.62 : 0.85;
+      const calH = Math.round((H1 - H0) * 60 * PPM);
+      const now = new Date();
+      const nowMin = now.getHours() * 60 + now.getMinutes();
+      const DAYS_SHORT = ['L', 'M', 'X', 'J', 'V', 'S', 'D'];
+      const dayHead = `<div class="chead"><div></div>${days.map((d, idx) => {
+        const cnt = data.appointments.filter(a => a.date === d && a.status !== 'cancelled' && matchSt(a)).length;
+        return `<button type="button" class="${d === today ? 'tdy' : ''}" data-act="agPickDay" data-d="${d}" aria-pressed="${d === ui.agendaDate}"><small>${DAYS_SHORT[idx]}</small><b>${Number(d.slice(8))}</b><em>${cnt ? cnt : '&nbsp;'}</em></button>`;
+      }).join('')}</div>`;
+      const hoursCol = `<div class="ch" style="height:${calH}px">${Array.from({ length: H1 - H0 }, (_, i) => `<span style="top:${Math.round(i * 60 * PPM)}px">${String(H0 + i).padStart(2, '0')}</span>`).join('')}</div>`;
+      const renderCol = d => {
+        const list = data.appointments.filter(a => a.date === d && matchSt(a));
+        const placed = layoutCol(list);
+        const grid = Array.from({ length: H1 - H0 }, (_, i) => `<i style="top:${Math.round(i * 60 * PPM)}px"></i>`).join('');
+        const nowLine = (d === today && nowMin >= H0 * 60 && nowMin <= H1 * 60) ? `<i class="now" style="top:${Math.round((nowMin - H0 * 60) * PPM)}px"></i>` : '';
+        const blocks = placed.map(p => {
+          const a = p.a;
+          const top = Math.max(0, Math.round((p.s - H0 * 60) * PPM));
+          const h = Math.max(20, Math.round((Math.min(H1 * 60, p.e) - Math.max(H0 * 60, p.s)) * PPM) - 2);
+          const w = 100 / p.cols;
+          const l = p.col * w;
+          const stObj = data.stylists.find(s => s.id === a.stylistId);
+          const col = stylistColor(stObj);
+          const srvTxt = (a.serviceIds || []).map(id => data.services.find(s => s.id === id)?.name).filter(Boolean).join(', ');
+          const cls = a.status === 'cancelled' ? ' off' : a.status === 'done' ? ' done' : '';
+          return `<button type="button" class="cb${cls}" data-act="apptEdit" data-id="${a.id}" style="top:${top}px;height:${h}px;left:calc(${l}% + 1px);width:calc(${w}% - 2px);border-left-color:${col}"><b>${esc(a.time)} ${esc(a.client)}</b>${ui.agendaView === 'day' ? `<span class="cs">${esc(srvTxt || stylistName(a.stylistId))}</span>` : ''}</button>`;
+        }).join('');
+        return `<div class="cc" data-act="agSlot" data-d="${d}" data-h0="${H0}" data-ppm="${PPM}" style="height:${calH}px">${grid}${nowLine}${blocks}</div>`;
+      };
+      const calGrid = ui.agendaView === 'week'
+        ? `<div class="cal wk">${dayHead}<div class="cbody">${hoursCol}${days.map(renderCol).join('')}</div></div>`
+        : `<div class="cal">${dayHead}<div class="cbody">${hoursCol}${renderCol(ui.agendaDate)}</div></div>`;
+      const shownDays = ui.agendaView === 'week' ? days : [ui.agendaDate];
+      const list = data.appointments
+        .filter(a => shownDays.includes(a.date) && matchSt(a))
+        .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+      const rows = list.length ? list.map(a => {
+        const srvs = (a.serviceIds || []).map(id => data.services.find(s => s.id === id)?.name).filter(Boolean).join(', ');
+        const tag = a.status === 'done' ? '<span class="tag ok">Cobrada</span>'
+          : a.status === 'cancelled' ? '<span class="tag off">Cancelada</span>'
+          : '<span class="tag">Pendiente</span>';
+        const stObj = data.stylists.find(s => s.id === a.stylistId);
+        const col = stylistColor(stObj);
+        const msg = `Hola ${a.client}, te recordamos tu cita el ${a.date.slice(8, 10)}/${a.date.slice(5, 7)} a las ${a.time} en ${data.shopName}.`;
+        const wa = waLink(a.phone, msg);
+        const acts = a.status === 'pending'
+          ? `<button class="btn primary sm" type="button" data-act="apptLoad" data-id="${a.id}">Cobrar</button>
+             ${wa ? `<a class="btn sm" href="${wa}" target="_blank" rel="noopener">WhatsApp</a>` : ''}
+             <button class="btn sm" type="button" data-act="apptEdit" data-id="${a.id}">Editar</button>
+             <button class="btn sm danger" type="button" data-act="apptCancel" data-id="${a.id}">Cancelar</button>`
+          : `<button class="btn sm" type="button" data-act="apptEdit" data-id="${a.id}">Editar</button>
+             <button class="btn sm danger" type="button" data-act="apptDel" data-id="${a.id}">Borrar</button>`;
+        return `<div class="appt${a.status !== 'pending' ? ' off' : ''}">
+          <div class="row">
+            <span><i class="sdot" style="background:${col}"></i><b>${ui.agendaView === 'week' ? a.date.slice(8, 10) + '/' + a.date.slice(5, 7) + ' ' : ''}${esc(a.time)}</b> · <b>${esc(a.client)}</b>${a.phone ? ' <span class="muted small">· ' + esc(a.phone) + '</span>' : ''}</span>
+            ${tag}
+          </div>
+          <div class="small muted">${esc(stylistName(a.stylistId))} · ${durOf(a)} min${srvs ? ' · ' + esc(srvs) : ''}${a.note ? ' · ' + esc(a.note) : ''}</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">${acts}</div>
+        </div>`;
+      }).join('') : '<div class="muted">No hay citas en este tramo. Toca una hora en el calendario o pulsa + Nueva cita.</div>';
+
+      body = `
+        <div class="sh"><h2>Agenda</h2><div style="display:flex;gap:6px"><button class="btn primary sm" type="button" data-act="apptNew">+ Nueva cita</button><button class="btn sm" type="button" data-act="close">Cerrar</button></div></div>
+        <div class="row">
+          <div class="seg2" role="group" aria-label="Vista">
+            <button type="button" data-act="agView" data-v="day" aria-pressed="${ui.agendaView === 'day'}">Día</button>
+            <button type="button" data-act="agView" data-v="week" aria-pressed="${ui.agendaView === 'week'}">Semana</button>
+          </div>
+          <select id="agStylist" aria-label="Filtrar estilista" style="height:34px;padding:0 8px;border-radius:8px;border:1px solid var(--line);background:var(--surface);font-size:13px">
+            <option value="all"${stFilter === 'all' ? ' selected' : ''}>Todos</option>
+            ${data.stylists.map(s => `<option value="${esc(s.id)}"${stFilter === s.id ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="dnav">
+          <button class="btn sm" type="button" data-act="agStep" data-d="${ui.agendaView === 'week' ? -7 : -1}" aria-label="Anterior">‹</button>
+          <input type="date" id="agDate" value="${ui.agendaDate}">
+          <button class="btn sm" type="button" data-act="agToday">Hoy</button>
+          <button class="btn sm" type="button" data-act="agStep" data-d="${ui.agendaView === 'week' ? 7 : 1}" aria-label="Siguiente">›</button>
+        </div>
+        <div class="small muted">${ui.agendaView === 'week' ? `Semana del ${days[0].slice(8, 10)}/${days[0].slice(5, 7)} al ${days[6].slice(8, 10)}/${days[6].slice(5, 7)}` : esc(fmtDay(ui.agendaDate))}${ui.agendaDate === today ? ' (hoy)' : ''}</div>
+        ${calGrid}
+        <div class="card list">${rows}</div>`;
+    } else if (ui.sheet === 'apptForm' && ui.agendaForm) {
+      const f = ui.agendaForm;
+      const conflict = data.appointments.find(a =>
+        a.id !== f.id && a.status === 'pending' && a.date === f.date && a.time === f.time && a.stylistId === f.stylistId
+      );
+      const srvChips = data.services.map(s =>
+        `<button type="button" class="chip" data-act="agSrv" data-id="${s.id}" aria-pressed="${f.serviceIds.includes(s.id)}">${esc(s.name)}</button>`
+      ).join('');
+      const stOpts = data.stylists.map(s =>
+        `<option value="${esc(s.id)}"${s.id === f.stylistId ? ' selected' : ''}>${esc(s.name)}</option>`
+      ).join('');
+      body = `
+        <div class="sh"><h2>${f.id ? 'Editar cita' : 'Nueva cita'}</h2><button class="btn sm" type="button" data-act="agenda">Volver</button></div>
+        <form class="card" id="frmAppt">
+          <div class="two">
+            <label class="fld">Fecha<input type="date" name="date" value="${esc(f.date)}" required></label>
+            <label class="fld">Hora<input type="time" name="time" value="${esc(f.time)}" required></label>
+          </div>
+          <div class="two">
+            <label class="fld">Estilista<select name="stylistId">${stOpts}</select></label>
+            <label class="fld">Duración<select name="dur">${[15, 30, 45, 60, 90, 120, 150, 180].map(m => `<option value="${m}"${Number(f.dur || 30) === m ? ' selected' : ''}>${m} min</option>`).join('')}</select></label>
+          </div>
+          <label class="fld">Teléfono (opcional)<input type="tel" name="phone" value="${esc(f.phone)}" placeholder="600 000 000" autocomplete="off"></label>
+          <label class="fld">Cliente<input name="client" list="dlClients" value="${esc(f.client)}" placeholder="Nombre" required autocomplete="off"></label>
+          ${conflict ? `<div class="warnbox small">Aviso: ${esc(stylistName(f.stylistId))} ya tiene cita a las ${esc(f.time)} con ${esc(conflict.client)}.</div>` : ''}
+          <div class="fld"><span>Servicios previstos</span><div class="chips">${srvChips}</div></div>
+          <label class="fld">Nota (fórmula de tinte, alergias…)<input name="note" value="${esc(f.note)}" placeholder="Opcional" autocomplete="off"></label>
+          <button class="btn primary" type="submit">Guardar cita</button>
+        </form>`;
+    } else if (ui.sheet === 'clientes') {
+      const q = ui.clientSearch.trim().toLowerCase();
+      const list = allClients().filter(c => !q || c.name.toLowerCase().includes(q) || c.phone.toLowerCase().includes(q) || c.formula.toLowerCase().includes(q));
+      const rows = list.length ? list.map(c => {
+        const last = c.lastTs ? new Date(c.lastTs).toLocaleDateString('es-ES', { day: 'numeric', month: 'short' }) : 'Sin visitas';
+        return `<button type="button" class="cl" data-act="clientOpen" data-k="${esc(c.key)}">
+          <div class="row"><b>${avatarHtml(c, 34)}${esc(c.name)}</b><span class="num small muted">${c.visits} vis. · ${money(c.spent)}</span></div>
+          <div class="small muted">${c.phone ? esc(c.phone) + ' · ' : ''}Última: ${last}${c.nextAppt ? ' · Próx.: ' + c.nextAppt.date.slice(8, 10) + '/' + c.nextAppt.date.slice(5, 7) + ' ' + c.nextAppt.time : ''}</div>
+          ${c.formula ? `<div class="small" style="color:var(--accent)">Fórmula: ${esc(c.formula)}</div>` : ''}
+        </button>`;
+      }).join('') : '<div class="muted">No hay clientes todavía. Se crean automáticamente al cobrar con nombre o al pulsar + Nuevo cliente.</div>';
+      body = `
+        <div class="sh"><h2>Clientes (${list.length})</h2><div style="display:flex;gap:6px"><button class="btn primary sm" type="button" data-act="clientNew">+ Nuevo</button><button class="btn sm" type="button" data-act="close">Cerrar</button></div></div>
+        <input id="inClientSearch" type="search" value="${esc(ui.clientSearch)}" placeholder="Buscar por nombre, teléfono o fórmula…" style="height:38px;padding:0 10px;border-radius:10px;border:1px solid var(--line);background:var(--surface)">
+        <div class="card list">${rows}</div>`;
+    } else if (ui.sheet === 'clientView') {
+      const c = allClients().find(x => x.key === ui.clientKey);
+      if (!c) { ui.sheet = 'clientes'; return renderSheet(); }
+      const visits = data.sales.filter(s => !s.voided && clientKey(s.client) === c.key).reverse();
+      const vHtml = visits.length ? visits.map(s => `
+        <div class="hist">
+          <div class="row"><span><b>${s.date.slice(8, 10)}/${s.date.slice(5, 7)}/${s.date.slice(0, 4)}</b> · ${esc(s.stylistName)}</span><b class="num">${money(s.total)}</b></div>
+          <div class="small muted">${esc(s.lines.map(l => (l.qty > 1 ? l.qty + '× ' : '') + l.name).join(', '))}</div>
+        </div>`).join('') : '<div class="muted small">Sin tickets cobrados aún.</div>';
+      const photos = (c.photos || []).map(p => typeof p === 'string' ? { id: p, ts: 0, note: '' } : p).filter(p => mediaSrc(p.id));
+      const galHtml = photos.length ? `<div class="gal">${photos.map(p => `<button type="button" class="gp" data-act="photoOpen" data-id="${esc(p.id)}"><img src="${mediaSrc(p.id)}" alt=""></button>`).join('')}</div>` : '<div class="muted small">Sin fotos aún.</div>';
+      body = `
+        <div class="sh"><h2 style="display:flex;align-items:center;gap:10px">${avatarHtml(c, 42)}${esc(c.name)}</h2><div style="display:flex;gap:6px"><button class="btn sm" type="button" data-act="clientEdit">Editar</button><button class="btn sm" type="button" data-act="clientes">Volver</button></div></div>
+        <div class="card num">
+          <div class="row"><span>Visitas / Total gastado</span><b>${c.visits} · ${money(c.spent)}</b></div>
+          ${c.phone ? `<div class="row"><span>Teléfono</span><a href="tel:${esc(c.phone)}">${esc(c.phone)}</a></div>` : ''}
+          ${c.nextAppt ? `<div class="row"><span>Próxima cita</span><b>${c.nextAppt.date.slice(8, 10)}/${c.nextAppt.date.slice(5, 7)} a las ${esc(c.nextAppt.time)}</b></div>` : ''}
+        </div>
+        ${c.allergies ? `<div class="warnbox"><b>Alergias / avisos:</b> ${esc(c.allergies)}</div>` : ''}
+        <div class="card"><h3>Fórmula de color y productos</h3><div class="pre">${c.formula ? esc(c.formula) : '<span class="muted">Sin fórmula anotada. Pulsa Editar para guardar tintes, oxidantes y tiempos.</span>'}</div></div>
+        ${c.notes ? `<div class="card"><h3>Notas</h3><div class="pre">${esc(c.notes)}</div></div>` : ''}
+        <div class="card">
+          <div class="row"><h3>Galería (${photos.length})</h3><label class="btn sm" style="display:inline-flex;align-items:center">+ Foto<input type="file" accept="image/*" id="inClientPhoto" hidden></label></div>
+          ${galHtml}
+        </div>
+        <div style="display:flex;gap:8px">
+          <button class="btn primary" style="flex:1" type="button" data-act="clientTicket">Nuevo ticket</button>
+          <button class="btn" style="flex:1" type="button" data-act="clientAppt">Dar cita</button>
+        </div>
+        <div class="card"><h3>Historial de visitas</h3>${vHtml}</div>`;
+    } else if (ui.sheet === 'clientForm' && ui.clientForm) {
+      const f = ui.clientForm;
+      const curAvatar = f.avatarId && mediaSrc(f.avatarId);
+      body = `
+        <div class="sh"><h2>${f.key ? 'Editar ficha' : 'Nuevo cliente'}</h2><button class="btn sm" type="button" data-act="${f.key ? 'clientBack' : 'clientes'}">Cancelar</button></div>
+        <form class="card" id="frmClient">
+          <div class="row" style="align-items:center">
+            <div style="display:flex;align-items:center;gap:10px">${curAvatar ? `<img class="avatar" src="${curAvatar}" alt="" style="width:48px;height:48px">` : avatarHtml({ name: f.name || '?' }, 48)}<span class="small muted">Foto de perfil</span></div>
+            <div style="display:flex;gap:6px">
+              <label class="btn sm" style="display:inline-flex;align-items:center">Subir<input type="file" accept="image/*" id="inAvatar" hidden></label>
+              ${curAvatar ? '<button class="btn sm danger" type="button" data-act="delAvatar">Quitar</button>' : ''}
+            </div>
+          </div>
+          <label class="fld">Nombre<input name="name" value="${esc(f.name)}" required autocomplete="off"></label>
+          <label class="fld">Teléfono<input name="phone" type="tel" value="${esc(f.phone)}" placeholder="Opcional" autocomplete="off"></label>
+          <label class="fld">Fórmula de color / tratamiento<textarea name="formula" rows="3" placeholder="Ej. 30g 7.1 + 15g 8.0 + 45g 20vol · 35 min">${esc(f.formula)}</textarea></label>
+          <label class="fld">Alergias o avisos<input name="allergies" value="${esc(f.allergies)}" placeholder="Ej. Sensible a amoniaco" autocomplete="off"></label>
+          <label class="fld">Notas<textarea name="notes" rows="2" placeholder="Preferencias, corte habitual…">${esc(f.notes)}</textarea></label>
+          <button class="btn primary" type="submit">Guardar ficha</button>
+        </form>`;
+    } else if (ui.sheet === 'photoView') {
+      const c = allClients().find(x => x.key === ui.clientKey);
+      const src = mediaSrc(ui.photoId);
+      const pObj = c && (c.photos || []).map(p => typeof p === 'string' ? { id: p, ts: 0 } : p).find(p => p.id === ui.photoId);
+      const when = pObj && pObj.ts ? new Date(pObj.ts).toLocaleDateString('es-ES', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+      body = `
+        <div class="sh"><h2>Foto${when ? ' · ' + when : ''}</h2><div style="display:flex;gap:6px"><button class="btn sm danger" type="button" data-act="photoDel">Borrar</button><button class="btn sm" type="button" data-act="clientBack">Cerrar</button></div></div>
+        ${src ? `<img class="big" src="${src}" alt="">` : '<div class="muted">Foto no disponible.</div>'}`;
+    } else if (ui.sheet === 'closeForm' && ui.closeForm) {
+      const f = ui.closeForm;
+      const st = todayStats();
+      const expected = round2((st.byMethod.Efectivo || 0) - st.cashExpenses);
+      const hasCount = String(f.counted).trim() !== '';
+      const counted = hasCount ? round2(parseNum(f.counted)) : expected;
+      const diff = round2(counted - expected);
+      const diffColor = diff === 0 ? 'var(--good)' : diff > 0 ? 'var(--accent)' : 'var(--bad)';
+      body = `
+        <div class="sh"><h2>Cierre y arqueo del día</h2><button class="btn sm" type="button" data-act="caja">Volver</button></div>
+        <div class="card num">
+          <div class="row"><span>Total cobrado hoy (${st.valid.length} tickets)</span><b>${money(st.total)}</b></div>
+          <div class="row"><span>Efectivo cobrado</span><b>${money(st.byMethod.Efectivo || 0)}</b></div>
+          <div class="row"><span>Tarjeta</span><b>${money(st.byMethod.Tarjeta || 0)}</b></div>
+          <div class="row"><span>Bizum</span><b>${money(st.byMethod.Bizum || 0)}</b></div>
+          ${st.cashExpenses ? `<div class="row"><span>Gastos pagados en efectivo</span><b style="color:var(--bad)">−${money(st.cashExpenses)}</b></div>` : ''}
+          <div class="row"><span><b>Efectivo esperado en cajón</b></span><b>${money(expected)}</b></div>
+        </div>
+        <form class="card" id="frmClose">
+          <label class="fld">Efectivo contado en cajón (€)<input id="inCounted" name="counted" inputmode="decimal" value="${esc(f.counted)}" placeholder="${NUM.format(expected)}" autocomplete="off"></label>
+          <div class="row num"><span>Descuadre</span><b id="closeDiff" style="color:${diffColor}">${diff === 0 ? 'Cuadrado (0,00 €)' : (diff > 0 ? '+' : '') + money(diff)}</b></div>
+          <label class="fld">Observación (opcional)<input name="note" value="${esc(f.note)}" placeholder="Ej. Cambio dejado para mañana" autocomplete="off"></label>
+          <button class="btn primary" type="submit">Guardar cierre</button>
+        </form>`;
+    } else if (ui.sheet === 'gastos') {
+      const ym = ui.expenseMonth;
+      const list = (data.expenses || []).filter(e => e.date.startsWith(ym)).sort((a, b) => b.date.localeCompare(a.date));
+      const total = round2(list.reduce((a, e) => a + e.amount, 0));
+      const salesMonth = round2(data.sales.filter(s => !s.voided && s.date.startsWith(ym)).reduce((a, s) => a + s.total, 0));
+      const net = round2(salesMonth - total);
+      const rows = list.length ? list.map(e => `
+        <div class="sale">
+          <div class="row">
+            <span><b>${e.date.slice(8, 10)}/${e.date.slice(5, 7)}</b> · ${esc(e.concept)}</span>
+            <b>−${money(e.amount)}</b>
+          </div>
+          <div class="row small muted">
+            <span>${esc(e.cat)} · ${esc(e.method)}${e.receiptId && mediaSrc(e.receiptId) ? ' · <button type="button" class="btn sm" data-act="expReceipt" data-id="' + e.id + '">Ver recibo</button>' : ''}</span>
+            <button type="button" class="btn sm danger" data-act="expDel" data-id="${e.id}">Borrar</button>
+          </div>
+        </div>`).join('') : '<div class="muted">Sin gastos registrados en este mes.</div>';
+      body = `
+        <div class="sh"><h2>Gastos</h2><div style="display:flex;gap:6px"><button class="btn primary sm" type="button" data-act="expNew">+ Nuevo gasto</button><button class="btn sm" type="button" data-act="close">Cerrar</button></div></div>
+        <div class="mnav">
+          <button class="btn sm" type="button" data-act="expMonth" data-d="-1" aria-label="Mes anterior">‹</button>
+          <span style="text-transform:capitalize">${esc(monthLabel(ym))}</span>
+          <button class="btn sm" type="button" data-act="expMonth" data-d="1" aria-label="Mes siguiente">›</button>
+        </div>
+        <div class="card num">
+          <div class="row"><span>Ingresos del mes</span><b>${money(salesMonth)}</b></div>
+          <div class="row"><span>Gastos del mes (${list.length})</span><b style="color:var(--bad)">−${money(total)}</b></div>
+          <div class="row big"><span>Beneficio neto</span><b style="color:${net >= 0 ? 'var(--good)' : 'var(--bad)'}">${money(net)}</b></div>
+        </div>
+        <div class="card list">${rows}</div>`;
+    } else if (ui.sheet === 'expenseForm' && ui.expenseForm) {
+      const f = ui.expenseForm;
+      const cats = ['Productos y tintes', 'Alquiler', 'Luz y agua', 'Autónomos e impuestos', 'Material y herramientas', 'Limpieza', 'Otros'];
+      const rSrc = f.receiptId && mediaSrc(f.receiptId);
+      body = `
+        <div class="sh"><h2>Nuevo gasto</h2><button class="btn sm" type="button" data-act="gastos">Volver</button></div>
+        <form class="card" id="frmExp">
+          <div class="two">
+            <label class="fld">Fecha<input type="date" name="date" value="${esc(f.date)}" required></label>
+            <label class="fld">Importe (€)<input name="amount" inputmode="decimal" value="${esc(f.amount)}" placeholder="0,00" required autocomplete="off"></label>
+          </div>
+          <label class="fld">Concepto<input name="concept" value="${esc(f.concept)}" placeholder="Ej. Pedido tintes Wella" required autocomplete="off"></label>
+          <div class="two">
+            <label class="fld">Categoría<select name="cat">${cats.map(c => `<option${c === f.cat ? ' selected' : ''}>${c}</option>`).join('')}</select></label>
+            <label class="fld">Pago<select name="method">${METHODS.map(m => `<option${m === f.method ? ' selected' : ''}>${m}</option>`).join('')}</select></label>
+          </div>
+          <div class="row" style="align-items:center">
+            <span class="small muted">${rSrc ? 'Foto de factura adjunta' : 'Foto de factura (opcional)'}</span>
+            <div style="display:flex;gap:6px">
+              <label class="btn sm" style="display:inline-flex;align-items:center">${rSrc ? 'Cambiar' : '+ Foto factura'}<input type="file" accept="image/*" id="inReceipt" hidden></label>
+              ${rSrc ? '<button class="btn sm danger" type="button" data-act="delReceipt">Quitar</button>' : ''}
+            </div>
+          </div>
+          ${rSrc ? `<img class="big" src="${rSrc}" alt="" style="max-height:180px">` : ''}
+          <button class="btn primary" type="submit">Guardar gasto</button>
+        </form>`;
+    } else if (ui.sheet === 'expReceiptView') {
+      const e = (data.expenses || []).find(x => x.id === ui.photoId);
+      const src = e && mediaSrc(e.receiptId);
+      body = `
+        <div class="sh"><h2>Recibo · ${esc(e ? e.concept : '')}</h2><button class="btn sm" type="button" data-act="gastos">Cerrar</button></div>
+        ${e ? `<div class="small muted">${e.date.slice(8, 10)}/${e.date.slice(5, 7)}/${e.date.slice(0, 4)} · ${money(e.amount)} · ${esc(e.cat)}</div>` : ''}
+        ${src ? `<img class="big" src="${src}" alt="">` : '<div class="muted">Sin imagen adjunta.</div>'}`;
+    } else if (ui.sheet === 'stock') {
+      const prods = data.products || [];
+      const low = lowProducts();
+      const totalVal = round2(prods.reduce((a, p) => a + Math.max(0, Number(p.stock) || 0) * (Number(p.cost) || 0), 0));
+      const rows = prods.length ? prods.map(p => {
+        const isLow = Number(p.stock) <= Number(p.min);
+        return `<div class="appt">
+          <div class="row">
+            <b>${esc(p.name)}</b>
+            <span class="tag ${isLow ? 'bad' : 'ok'}">${NUM.format(p.stock)} uds (mín. ${NUM.format(p.min)})</span>
+          </div>
+          <div class="small muted">Coste unitario: ${money(p.cost)} · Valor: ${money(round2(Math.max(0, p.stock) * p.cost))}</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">
+            <button class="btn primary sm" type="button" data-act="prodIn" data-id="${p.id}">+ Entrada</button>
+            <button class="btn sm" type="button" data-act="prodOut" data-id="${p.id}">− Consumo</button>
+            <button class="btn sm" type="button" data-act="prodEdit" data-id="${p.id}">Editar</button>
+          </div>
+        </div>`;
+      }).join('') : '<div class="muted">Aún no hay productos dados de alta. Pulsa + Producto.</div>';
+      const movesHtml = (data.moves || []).slice(0, 12).map(m => `
+        <div class="row small" style="padding:4px 0;border-top:1px solid var(--line)">
+          <span>${m.date.slice(8, 10)}/${m.date.slice(5, 7)} · ${esc(m.prodName)} <span class="muted">(${esc(m.reason)})</span></span>
+          <b class="num" style="color:${m.delta > 0 ? 'var(--good)' : 'var(--bad)'}">${m.delta > 0 ? '+' : ''}${NUM.format(m.delta)}</b>
+        </div>`).join('');
+      const srvConsumeHtml = data.services.map(s => {
+        const desc = (s.consume || []).map(c => {
+          const p = prods.find(x => x.id === c.prodId);
+          return p ? `${NUM.format(c.qty)}× ${p.name}` : '';
+        }).filter(Boolean).join(', ');
+        return `<div class="row small" style="padding:5px 0;border-top:1px solid var(--line)">
+          <span><b>${esc(s.name)}</b><br><span class="muted">${desc ? esc(desc) : 'Sin consumo automático'}</span></span>
+          <button class="btn sm" type="button" data-act="srvConsume" data-id="${s.id}">Vincular</button>
+        </div>`;
+      }).join('');
+      body = `
+        <div class="sh"><h2>Stock</h2><div style="display:flex;gap:6px"><button class="btn primary sm" type="button" data-act="prodNew">+ Producto</button><button class="btn sm" type="button" data-act="close">Cerrar</button></div></div>
+        ${low.length ? `<div class="warnbox">Stock bajo en ${low.length} ${low.length === 1 ? 'producto' : 'productos'}: ${esc(low.map(p => p.name).join(', '))}.</div>` : ''}
+        <div class="card num"><div class="row"><span>Valor total en almacén (${prods.length} ref.)</span><b>${money(totalVal)}</b></div></div>
+        <div class="card list">${rows}</div>
+        <div class="card"><h3>Consumo automático por servicio</h3><div class="small muted">Al cobrar un servicio se descuenta del stock automáticamente.</div>${srvConsumeHtml}</div>
+        ${movesHtml ? `<div class="card"><h3>Últimos movimientos</h3>${movesHtml}</div>` : ''}`;
+    } else if (ui.sheet === 'prodForm' && ui.prodForm) {
+      const f = ui.prodForm;
+      body = `
+        <div class="sh"><h2>${f.id ? 'Editar producto' : 'Nuevo producto'}</h2><button class="btn sm" type="button" data-act="stock">Volver</button></div>
+        <form class="card" id="frmProd">
+          <label class="fld">Nombre<input name="name" value="${esc(f.name)}" placeholder="Ej. Tinte 7.1" required autocomplete="off"></label>
+          <div class="two">
+            <label class="fld">Stock actual<input name="stock" inputmode="decimal" value="${esc(f.stock)}" placeholder="0" autocomplete="off"></label>
+            <label class="fld">Aviso mínimo<input name="min" inputmode="decimal" value="${esc(f.min)}" placeholder="2" autocomplete="off"></label>
+          </div>
+          <label class="fld">Coste unitario (€)<input name="cost" inputmode="decimal" value="${esc(f.cost)}" placeholder="0,00" autocomplete="off"></label>
+          <button class="btn primary" type="submit">Guardar producto</button>
+          ${f.id ? `<button class="btn danger" type="button" data-act="prodDel" data-id="${f.id}">Eliminar producto</button>` : ''}
+        </form>`;
+    } else if (ui.sheet === 'moveForm' && ui.moveForm) {
+      const f = ui.moveForm;
+      const p = (data.products || []).find(x => x.id === f.prodId);
+      const isIn = f.dir > 0;
+      body = `
+        <div class="sh"><h2>${isIn ? 'Entrada de stock' : 'Consumo / merma'}</h2><button class="btn sm" type="button" data-act="stock">Volver</button></div>
+        <form class="card" id="frmMove">
+          <div><b>${esc(p ? p.name : '')}</b> · Stock actual: <b>${p ? NUM.format(p.stock) : 0}</b></div>
+          <label class="fld">Cantidad<input name="qty" inputmode="decimal" value="1" required autocomplete="off"></label>
+          <label class="fld">Motivo<input name="reason" value="${isIn ? 'Compra proveedor' : 'Uso en salón'}" autocomplete="off"></label>
+          ${isIn ? `<label class="fld">Registrar también como gasto (€, opcional)<input name="expense" inputmode="decimal" placeholder="Dejar vacío si ya está anotado" autocomplete="off"></label>` : ''}
+          <button class="btn primary" type="submit">${isIn ? 'Añadir al stock' : 'Descontar'}</button>
+        </form>`;
+    } else if (ui.sheet === 'consumeForm') {
+      const srv = data.services.find(s => s.id === ui.consumeSid);
+      if (!srv) { ui.sheet = 'stock'; return renderSheet(); }
+      const prods = data.products || [];
+      const cur = srv.consume || [];
+      const rows = cur.map((c, i) => `
+        <div class="erow3">
+          <select data-cidx="${i}" data-f="prodId">${prods.map(p => `<option value="${p.id}"${p.id === c.prodId ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
+          <input data-cidx="${i}" data-f="qty" inputmode="decimal" value="${NUM.format(c.qty)}">
+          <button class="x" type="button" data-act="delConsume" data-i="${i}">×</button>
+        </div>`).join('');
+      body = `
+        <div class="sh"><h2>Consumo · ${esc(srv.name)}</h2><button class="btn sm" type="button" data-act="stock">Listo</button></div>
+        <div class="card">
+          <div class="small muted">Unidades que se descuentan cada vez que se cobra este servicio (ej. 0,5 = medio tubo).</div>
+          ${rows || '<div class="muted small">Sin productos vinculados aún.</div>'}
+          ${prods.length ? `<form class="erow3" id="frmAddConsume">
+            <select name="prodId">${prods.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select>
+            <input name="qty" inputmode="decimal" value="1">
+            <button class="btn sm primary" type="submit">+</button>
+          </form>` : '<div class="muted small">Crea primero algún producto en Stock.</div>'}
+        </div>`;
+    } else if (ui.sheet === 'analitica') {
+      const a = computeAnalytics();
+      const periods = [['week', '7 días'], ['month', 'Mes'], ['quarter', '90 días'], ['year', 'Año']];
+      const series = ui.analyticsChart === 'monthly' ? a.monthly : a.daily;
+      const pick = ui.analyticsSelected && ui.analyticsSelected.kind === ui.analyticsChart
+        ? series.find(x => x.key === ui.analyticsSelected.key) : null;
+      const tipHtml = pick
+        ? `<b>${esc(pick.label)}</b> · Ingresos: <b>${money(pick.rev)}</b> · Gastos: <b>${money(pick.exp)}</b> · Neto: <b style="color:${pick.net >= 0 ? 'var(--good)' : 'var(--bad)'}">${money(pick.net)}</b> (${pick.count} tickets)`
+        : 'Toca una barra del gráfico para ver el detalle exacto.';
+      const maxCat = Math.max(1, ...a.byCat.map(x => x.total));
+      const catHtml = a.byCat.length ? a.byCat.map(c => `
+        <div class="cat">
+          <div class="row small"><span>${esc(c.name)}</span><b>${money(c.total)} (${a.rev ? Math.round(c.total / a.rev * 100) : 0}%)</b></div>
+          <div class="bar"><i style="width:${Math.round(c.total / maxCat * 100)}%"></i></div>
+        </div>`).join('') : '<div class="muted small">Sin ventas en este periodo.</div>';
+      const maxExp = Math.max(1, ...a.byExpCat.map(x => x.total));
+      const expCatHtml = a.byExpCat.length ? a.byExpCat.map(c => `
+        <div class="cat">
+          <div class="row small"><span>${esc(c.name)}</span><b>${money(c.total)} (${a.exp ? Math.round(c.total / a.exp * 100) : 0}%)</b></div>
+          <div class="bar"><i style="width:${Math.round(c.total / maxExp * 100)}%;background:var(--s2)"></i></div>
+        </div>`).join('') : '<div class="muted small">Sin gastos en este periodo.</div>';
+      const styRows = a.byStylist.map(s => `
+        <tr><td>${esc(s.name)}</td><td>${s.count}</td><td>${money(s.avg)}</td><td><b>${money(s.total)}</b></td></tr>`).join('');
+      const srvRows = a.topServices.length ? a.topServices.map(s => `
+        <tr><td>${esc(s.name)}</td><td>${s.qty}</td><td><b>${money(s.total)}</b></td></tr>`).join('') : '';
+      const tableRows = [...series].reverse().map(r => `
+        <tr><td>${esc(r.label)}</td><td>${r.count}</td><td>${money(r.rev)}</td><td>${money(r.exp)}</td><td><b>${money(r.net)}</b></td></tr>`).join('');
+      const totalClients = a.returning + a.fresh;
+      const retPct = totalClients ? Math.round(a.returning / totalClients * 100) : 0;
+
+      body = `
+        <div class="sh"><h2>Analítica</h2><button class="btn sm" type="button" data-act="close">Cerrar</button></div>
+        <div class="row">
+          <div class="seg2" role="group" aria-label="Periodo">${periods.map(p =>
+            `<button type="button" data-act="anPeriod" data-p="${p[0]}" aria-pressed="${ui.analyticsPeriod === p[0]}">${p[1]}</button>`).join('')}</div>
+          <select id="anStylist" aria-label="Estilista" style="height:34px;padding:0 8px;border-radius:8px;border:1px solid var(--line);background:var(--surface);font-size:13px">
+            <option value="all"${ui.analyticsStylist === 'all' ? ' selected' : ''}>Todos</option>
+            ${data.stylists.map(s => `<option value="${esc(s.id)}"${ui.analyticsStylist === s.id ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="small muted">${esc(a.r.label)} (${a.r.start.slice(8, 10)}/${a.r.start.slice(5, 7)} – ${a.r.end.slice(8, 10)}/${a.r.end.slice(5, 7)}) · ${esc(a.r.prevLabel)}</div>
+
+        <div class="kg num">
+          <div class="tile2 wide">
+            <span>Beneficio neto</span>
+            <b style="color:${a.net >= 0 ? 'var(--good)' : 'var(--bad)'}">${money(a.net)}</b>
+            ${deltaHtml(a.net, a.prevNet)}
+          </div>
+          <div class="tile2">
+            <span>Ingresos</span>
+            <b>${money(a.rev)}</b>
+            ${deltaHtml(a.rev, a.prevRev)}
+          </div>
+          <div class="tile2">
+            <span>Gastos</span>
+            <b>${money(a.exp)}</b>
+            ${ui.analyticsStylist === 'all' ? deltaHtml(a.exp, a.prevExpTot, true) : '<small>Solo total salón</small>'}
+          </div>
+          <div class="tile2">
+            <span>Ticket medio</span>
+            <b>${money(a.avg)}</b>
+            ${deltaHtml(a.avg, a.prevAvg)}
+          </div>
+          <div class="tile2">
+            <span>Tickets · Propinas</span>
+            <b>${a.tickets}</b>
+            <small>Propinas: ${money(a.tips)}</small>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row">
+            <h3>Evolución</h3>
+            <div class="seg2" role="group" aria-label="Escala">
+              <button type="button" data-act="anChart" data-c="daily" aria-pressed="${ui.analyticsChart === 'daily'}">14 días</button>
+              <button type="button" data-act="anChart" data-c="monthly" aria-pressed="${ui.analyticsChart === 'monthly'}">6 meses</button>
+            </div>
+          </div>
+          <div class="legend"><span><i style="background:var(--s1)"></i>Ingresos</span><span><i style="background:var(--s2)"></i>Gastos</span></div>
+          ${barsChartSvg(series, ui.analyticsChart)}
+          <div class="tip num">${tipHtml}</div>
+          <details class="tbl"${ui.analyticsOpen ? ' open' : ''}><summary>Ver tabla de datos</summary>
+            <div class="scroll"><table class="t num"><thead><tr><th>Tramo</th><th>Tickets</th><th>Ingresos</th><th>Gastos</th><th>Neto</th></tr></thead><tbody>${tableRows}</tbody></table></div>
+          </details>
+        </div>
+
+        <div class="card num"><h3>Ingresos por categoría</h3>${catHtml}</div>
+
+        ${srvRows ? `<div class="card"><h3>Servicios más facturados</h3><div class="scroll"><table class="t num"><thead><tr><th>Servicio</th><th>Uds</th><th>Total</th></tr></thead><tbody>${srvRows}</tbody></table></div></div>` : ''}
+
+        <div class="card"><h3>Rendimiento por estilista</h3><div class="scroll"><table class="t num"><thead><tr><th>Estilista</th><th>Tickets</th><th>Medio</th><th>Total</th></tr></thead><tbody>${styRows}</tbody></table></div></div>
+
+        <div class="card num">
+          <h3>Clientes y agenda en el periodo</h3>
+          <div class="row"><span>Clientes recurrentes / nuevos</span><b>${a.returning} / ${a.fresh}${totalClients ? ` (${retPct}% vuelven)` : ''}</b></div>
+          <div class="row"><span>Citas agendadas / canceladas</span><b>${a.apptsTotal} / ${a.cancelled}</b></div>
+        </div>
+
+        ${ui.analyticsStylist === 'all' ? `<div class="card num"><h3>Distribución de gastos</h3>${expCatHtml}</div>` : ''}`;
+    }
+
+    layer.innerHTML = `<div class="backdrop" data-act="close"></div><div class="sheet" role="dialog" aria-modal="true">${body}</div>`;
+    const firstInput = layer.querySelector('input:not([type=hidden])');
+    if (firstInput) firstInput.focus();
+  }
+
+  /* ---------- Acciones ---------- */
+  function addService(srv) {
+    const idx = ui.cart.findIndex(l => l.id === srv.id && l.price === srv.price);
+    if (idx >= 0) ui.cart[idx].qty += 1;
+    else ui.cart.push({ key: uid('l'), id: srv.id, name: srv.name, price: srv.price, qty: 1 });
+    renderGrid();
+    renderTicket();
+  }
+
+  function charge() {
+    if (!ui.cart.length) return;
+    const c = calcTicket();
+    const stylist = data.stylists.find(s => s.id === ui.stylistId) || { id: ui.stylistId, name: '—' };
+    const sale = {
+      id: uid('v'),
+      num: data.nextTicket++,
+      ts: Date.now(),
+      date: todayKey(),
+      stylistId: stylist.id,
+      stylistName: stylist.name,
+      client: ui.client.trim(),
+      lines: ui.cart.map(l => ({ id: l.id, name: l.name, price: l.price, qty: l.qty })),
+      subtotal: c.subtotal,
+      discount: c.discount,
+      tip: c.tip,
+      total: c.total,
+      method: ui.method,
+      given: ui.method === 'Efectivo' && c.hasGiven ? c.given : null,
+      change: c.change,
+      voided: false
+    };
+    data.sales.push(sale);
+    applySaleStock(sale, -1);
+    if (sale.client) getClient(sale.client);
+    if (ui.apptId) {
+      const ap = data.appointments.find(a => a.id === ui.apptId);
+      if (ap) { ap.status = 'done'; ap.saleId = sale.id; }
+    }
+    data.lastStylist = stylist.id;
+    data.lastMethod = ui.method;
+
+    ui.lastReceipt = sale;
+    ui.cart = [];
+    ui.disc = '';
+    ui.tip = '';
+    ui.given = '';
+    ui.client = '';
+    ui.apptId = '';
+
+    saveNow();
+    renderAll();
+    openSheet('receipt');
+  }
+
+  function exportCsv() {
+    const st = todayStats();
+    const rows = [['Ticket', 'Hora', 'Estilista', 'Cliente', 'Servicios', 'Subtotal', 'Descuento', 'Propina', 'Total', 'Pago', 'Estado']];
+    for (const s of st.list) {
+      rows.push([
+        s.num, timeStr(s.ts), s.stylistName, s.client,
+        s.lines.map(l => l.qty + 'x ' + l.name).join(' + '),
+        NUM.format(s.subtotal), NUM.format(s.discount), NUM.format(s.tip), NUM.format(s.total),
+        s.method, s.voided ? 'Anulado' : 'Cobrado'
+      ]);
+    }
+    const csv = '\uFEFF' + rows.map(r => r.map(v => '"' + String(v ?? '').replace(/"/g, '""') + '"').join(';')).join('\r\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    a.download = `caja-${st.key}.csv`;
+    a.click();
+  }
+
+  function downloadBackup() {
+    gcPrune();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+    a.download = `peluqueria-copia-${todayKey()}.json`;
+    a.click();
+  }
+
+  /* ---------- Delegación de eventos ---------- */
+  document.addEventListener('click', e => {
+    const btn = e.target.closest('[data-act]');
+    if (!btn) return;
+    const act = btn.dataset.act;
+
+    if (act === 'cat') { ui.cat = btn.dataset.cat; renderCats(); renderGrid(); }
+    else if (act === 'add') {
+      const srv = data.services.find(s => s.id === btn.dataset.id);
+      if (srv) addService(srv);
+    }
+    else if (act === 'inc' || act === 'dec') {
+      const idx = ui.cart.findIndex(l => l.key === btn.dataset.key);
+      if (idx >= 0) {
+        ui.cart[idx].qty += act === 'inc' ? 1 : -1;
+        if (ui.cart[idx].qty <= 0) ui.cart.splice(idx, 1);
+        renderGrid();
+        renderTicket();
+      }
+    }
+    else if (act === 'disctype') {
+      ui.discType = ui.discType === 'pct' ? 'eur' : 'pct';
+      renderControls();
+      renderTicket();
+    }
+    else if (act === 'method') {
+      ui.method = btn.dataset.m;
+      if (ui.method !== 'Efectivo') ui.given = '';
+      renderControls();
+      renderTicket();
+    }
+    else if (act === 'given') {
+      ui.given = String(btn.dataset.v).replace('.', ',');
+      renderControls();
+      renderTicket();
+    }
+    else if (act === 'pay') charge();
+    else if (act === 'caja' || act === 'settings' || act === 'free' || act === 'agenda' || act === 'clientes' || act === 'gastos' || act === 'stock' || act === 'analitica') {
+      if (act === 'analitica') ui.analyticsSelected = null;
+      openSheet(act);
+    }
+    else if (act === 'anPeriod') { ui.analyticsPeriod = btn.dataset.p; renderSheet(); }
+    else if (act === 'anChart') { ui.analyticsChart = btn.dataset.c; ui.analyticsSelected = null; renderSheet(); }
+    else if (act === 'chartPick') {
+      const same = ui.analyticsSelected && ui.analyticsSelected.kind === btn.dataset.kind && ui.analyticsSelected.key === btn.dataset.key;
+      ui.analyticsSelected = same ? null : { kind: btn.dataset.kind, key: btn.dataset.key };
+      renderSheet();
+    }
+    else if (act === 'snoozeAppt') { ui.snoozed[btn.dataset.id] = Date.now() + 10 * 60000; renderReminders(); }
+    else if (act === 'dismissAppt') { ui.snoozed[btn.dataset.id] = Date.now() + 12 * 3600000; renderReminders(); }
+    else if (act === 'expMonth') { ui.expenseMonth = shiftMonth(ui.expenseMonth, Number(btn.dataset.d)); renderSheet(); }
+    else if (act === 'expNew') {
+      ui.expenseForm = { date: todayKey(), concept: '', amount: '', cat: 'Productos y tintes', method: 'Tarjeta', receiptId: '' };
+      openSheet('expenseForm');
+    }
+    else if (act === 'delReceipt') {
+      if (ui.expenseForm && ui.expenseForm.receiptId) { dropMedia(ui.expenseForm.receiptId); ui.expenseForm.receiptId = ''; renderSheet(); }
+    }
+    else if (act === 'expReceipt') { ui.photoId = btn.dataset.id; openSheet('expReceiptView'); }
+    else if (act === 'expDel') {
+      if (confirm('¿Borrar este gasto?')) {
+        const exp = data.expenses.find(x => x.id === btn.dataset.id);
+        if (exp && exp.receiptId) dropMedia(exp.receiptId);
+        data.expenses = data.expenses.filter(x => x.id !== btn.dataset.id);
+        saveNow(); renderAll(); renderSheet();
+      }
+    }
+    else if (act === 'openClose') { ui.closeForm = { counted: '', note: '' }; openSheet('closeForm'); }
+    else if (act === 'prodNew') { ui.prodForm = { id: '', name: '', stock: '', min: '2', cost: '' }; openSheet('prodForm'); }
+    else if (act === 'prodEdit') {
+      const p = data.products.find(x => x.id === btn.dataset.id);
+      if (p) { ui.prodForm = { id: p.id, name: p.name, stock: String(p.stock), min: String(p.min), cost: String(p.cost) }; openSheet('prodForm'); }
+    }
+    else if (act === 'prodDel') {
+      if (confirm('¿Eliminar este producto?')) {
+        data.products = data.products.filter(x => x.id !== btn.dataset.id);
+        for (const s of data.services) if (s.consume) s.consume = s.consume.filter(c => c.prodId !== btn.dataset.id);
+        saveNow(); renderAll(); openSheet('stock');
+      }
+    }
+    else if (act === 'prodIn' || act === 'prodOut') {
+      ui.moveForm = { prodId: btn.dataset.id, dir: act === 'prodIn' ? 1 : -1 };
+      openSheet('moveForm');
+    }
+    else if (act === 'srvConsume') { ui.consumeSid = btn.dataset.id; openSheet('consumeForm'); }
+    else if (act === 'delConsume') {
+      const srv = data.services.find(s => s.id === ui.consumeSid);
+      if (srv && srv.consume) { srv.consume.splice(Number(btn.dataset.i), 1); saveSoon(); renderSheet(); }
+    }
+    else if (act === 'clientOpen') { ui.clientKey = btn.dataset.k; openSheet('clientView'); }
+    else if (act === 'clientBack') { openSheet('clientView'); }
+    else if (act === 'clientNew') { ui.clientForm = { key: '', name: '', phone: '', formula: '', allergies: '', notes: '', avatarId: '' }; openSheet('clientForm'); }
+    else if (act === 'clientEdit') {
+      const c = allClients().find(x => x.key === ui.clientKey);
+      if (c) { ui.clientForm = { key: c.key, name: c.name, phone: c.phone, formula: c.formula, allergies: c.allergies, notes: c.notes, avatarId: c.avatarId || '' }; openSheet('clientForm'); }
+    }
+    else if (act === 'delAvatar') {
+      if (ui.clientForm && ui.clientForm.avatarId) { dropMedia(ui.clientForm.avatarId); ui.clientForm.avatarId = ''; renderSheet(); }
+    }
+    else if (act === 'photoOpen') { ui.photoId = btn.dataset.id; openSheet('photoView'); }
+    else if (act === 'photoDel') {
+      const c = data.clients[ui.clientKey];
+      if (c && confirm('¿Borrar esta foto?')) {
+        c.photos = (c.photos || []).filter(p => (typeof p === 'string' ? p : p.id) !== ui.photoId);
+        dropMedia(ui.photoId);
+        saveNow(); openSheet('clientView');
+      }
+    }
+    else if (act === 'clientTicket') {
+      const c = allClients().find(x => x.key === ui.clientKey);
+      if (c) { ui.client = c.name; closeSheet(); renderAll(); toast('Cliente cargado en el ticket'); }
+    }
+    else if (act === 'clientAppt') {
+      const c = allClients().find(x => x.key === ui.clientKey);
+      if (c) {
+        ui.agendaForm = { id: '', date: todayKey(), time: '10:00', dur: 30, stylistId: ui.stylistId, client: c.name, phone: c.phone, serviceIds: [], note: c.formula };
+        openSheet('apptForm');
+      }
+    }
+    else if (act === 'close') closeSheet();
+    else if (act === 'agView') { ui.agendaView = btn.dataset.v; renderSheet(); }
+    else if (act === 'agPickDay') {
+      if (ui.agendaView === 'day' && ui.agendaDate === btn.dataset.d) {
+        ui.agendaForm = { id: '', date: btn.dataset.d, time: '10:00', dur: 30, stylistId: ui.agendaStylist !== 'all' ? ui.agendaStylist : ui.stylistId, client: '', phone: '', serviceIds: [], note: '' };
+        openSheet('apptForm');
+      } else {
+        ui.agendaDate = btn.dataset.d;
+        renderSheet();
+      }
+    }
+    else if (act === 'agSlot') {
+      if (e.target.closest('.cb')) return;
+      const rect = btn.getBoundingClientRect();
+      const y = Math.max(0, e.clientY - rect.top);
+      const mins = Number(btn.dataset.h0) * 60 + Math.round((y / Number(btn.dataset.ppm)) / 15) * 15;
+      const hh = String(Math.min(20, Math.floor(mins / 60))).padStart(2, '0');
+      const mm = String(mins % 60).padStart(2, '0');
+      ui.agendaForm = { id: '', date: btn.dataset.d, time: `${hh}:${mm}`, dur: 30, stylistId: ui.agendaStylist !== 'all' ? ui.agendaStylist : ui.stylistId, client: '', phone: '', serviceIds: [], note: '' };
+      openSheet('apptForm');
+    }
+    else if (act === 'agStep') {
+      const [y, m, d] = ui.agendaDate.split('-').map(Number);
+      const dt = new Date(y, m - 1, d + Number(btn.dataset.d));
+      ui.agendaDate = todayKey(dt);
+      renderSheet();
+    }
+    else if (act === 'agToday') { ui.agendaDate = todayKey(); renderSheet(); }
+    else if (act === 'apptNew') {
+      ui.agendaForm = { id: '', date: ui.agendaDate, time: '10:00', dur: 30, stylistId: ui.agendaStylist !== 'all' ? ui.agendaStylist : ui.stylistId, client: '', phone: '', serviceIds: [], note: '' };
+      openSheet('apptForm');
+    }
+    else if (act === 'apptEdit') {
+      const a = data.appointments.find(x => x.id === btn.dataset.id);
+      if (a) {
+        ui.agendaForm = { id: a.id, date: a.date, time: a.time, dur: a.dur || 30, stylistId: a.stylistId, client: a.client, phone: a.phone || '', serviceIds: [...(a.serviceIds || [])], note: a.note || '' };
+        openSheet('apptForm');
+      }
+    }
+    else if (act === 'agSrv' && ui.agendaForm) {
+      const id = btn.dataset.id;
+      const i = ui.agendaForm.serviceIds.indexOf(id);
+      if (i >= 0) ui.agendaForm.serviceIds.splice(i, 1); else ui.agendaForm.serviceIds.push(id);
+      renderSheet();
+    }
+    else if (act === 'apptLoad') {
+      const a = data.appointments.find(x => x.id === btn.dataset.id);
+      if (a) {
+        ui.apptId = a.id;
+        ui.client = a.client;
+        if (data.stylists.some(s => s.id === a.stylistId)) ui.stylistId = a.stylistId;
+        ui.cart = [];
+        for (const sid of (a.serviceIds || [])) {
+          const srv = data.services.find(s => s.id === sid);
+          if (srv) addService(srv);
+        }
+        closeSheet();
+        renderAll();
+        toast('Cita cargada en el ticket');
+      }
+    }
+    else if (act === 'unlinkAppt') { ui.apptId = ''; renderTicket(); }
+    else if (act === 'apptCancel') {
+      const a = data.appointments.find(x => x.id === btn.dataset.id);
+      if (a && confirm('¿Cancelar esta cita?')) { a.status = 'cancelled'; saveNow(); renderAll(); renderSheet(); }
+    }
+    else if (act === 'apptDel') {
+      if (confirm('¿Borrar esta cita?')) {
+        data.appointments = data.appointments.filter(x => x.id !== btn.dataset.id);
+        saveNow(); renderAll(); renderSheet();
+      }
+    }
+    else if (act === 'void') {
+      const s = data.sales.find(x => x.id === btn.dataset.id);
+      if (s && !s.voided && confirm(`¿Anular el ticket #${s.num} de ${money(s.total)}?`)) {
+        s.voided = true;
+        applySaleStock(s, 1);
+        saveNow();
+        renderKpis();
+        renderStatus();
+        renderSheet();
+      }
+    }
+    else if (act === 'csv') exportCsv();
+    else if (act === 'backup') downloadBackup();
+    else if (act === 'delLogo') { delete data.media.logo; saveNow(); renderStatus(); renderSheet(); }
+    else if (act === 'themeMode') {
+      data.theme = { ...(data.theme || { accent: '#17705E' }), mode: btn.dataset.m };
+      applyTheme(); saveSoon(); renderSheet();
+    }
+    else if (act === 'themeAccent') {
+      data.theme = { ...(data.theme || { mode: 'auto' }), accent: btn.dataset.c };
+      applyTheme(); saveSoon(); renderSheet();
+    }
+    else if (act === 'delSrv') {
+      data.services.splice(Number(btn.dataset.i), 1);
+      saveSoon(); renderCats(); renderGrid(); renderSheet();
+    }
+    else if (act === 'moveSrv') {
+      const i = Number(btn.dataset.i), j = i + Number(btn.dataset.d);
+      if (j >= 0 && j < data.services.length) {
+        [data.services[i], data.services[j]] = [data.services[j], data.services[i]];
+        saveSoon(); renderGrid(); renderSheet();
+      }
+    }
+    else if (act === 'moveSt') {
+      const i = Number(btn.dataset.i), j = i + Number(btn.dataset.d);
+      if (j >= 0 && j < data.stylists.length) {
+        [data.stylists[i], data.stylists[j]] = [data.stylists[j], data.stylists[i]];
+        saveSoon(); renderControls(); renderSheet();
+      }
+    }
+    else if (act === 'moveCat') {
+      const i = Number(btn.dataset.i), j = i + Number(btn.dataset.d);
+      if (j >= 0 && j < data.cats.length) {
+        [data.cats[i], data.cats[j]] = [data.cats[j], data.cats[i]];
+        saveSoon(); renderCats(); renderSheet();
+      }
+    }
+    else if (act === 'delCat') {
+      const i = Number(btn.dataset.i), name = data.cats[i];
+      if (data.services.some(s => s.cat === name)) { toast('Hay servicios en esta categoría'); return; }
+      data.cats.splice(i, 1);
+      saveSoon(); renderCats(); renderSheet();
+    }
+    else if (act === 'delSt') {
+      if (data.stylists.length <= 1) { toast('Debe haber al menos un estilista'); return; }
+      data.stylists.splice(Number(btn.dataset.i), 1);
+      saveSoon(); renderControls(); renderSheet();
+    }
+  });
+
+  document.addEventListener('input', e => {
+    const t = e.target;
+    if (t.id === 'fClient') ui.client = t.value;
+    else if (t.id === 'fDisc') { ui.disc = t.value; renderTicket(); }
+    else if (t.id === 'fTip') { ui.tip = t.value; renderTicket(); }
+    else if (t.id === 'fGiven') { ui.given = t.value; renderTicket(); }
+    else if (t.id === 'setShop') { data.shopName = t.value.trim() || 'Mi peluquería'; renderStatus(); saveSoon(); }
+    else if (t.id === 'inCounted' && ui.closeForm) {
+      ui.closeForm.counted = t.value;
+      const st = todayStats();
+      const expected = round2((st.byMethod.Efectivo || 0) - st.cashExpenses);
+      const counted = String(t.value).trim() !== '' ? round2(parseNum(t.value)) : expected;
+      const diff = round2(counted - expected);
+      const el = $('closeDiff');
+      if (el) {
+        el.style.color = diff === 0 ? 'var(--good)' : diff > 0 ? 'var(--accent)' : 'var(--bad)';
+        el.textContent = diff === 0 ? 'Cuadrado (0,00 €)' : (diff > 0 ? '+' : '') + money(diff);
+      }
+    }
+    else if (t.id === 'inClientSearch') { ui.clientSearch = t.value; renderSheet(); const el = $('inClientSearch'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }
+    else if (t.dataset.srv !== undefined) {
+      const s = data.services[Number(t.dataset.srv)];
+      if (!s) return;
+      if (t.dataset.f === 'name') s.name = t.value;
+      if (t.dataset.f === 'price') s.price = round2(Math.max(0, parseNum(t.value)));
+      renderGrid(); saveSoon();
+    }
+    else if (t.dataset.st !== undefined) {
+      const st = data.stylists[Number(t.dataset.st)];
+      if (st) { st.name = t.value; renderControls(); saveSoon(); }
+    }
+    else if (t.dataset.stcolor !== undefined) {
+      const st = data.stylists[Number(t.dataset.stcolor)];
+      if (st) { st.color = t.value; saveSoon(); }
+    }
+    else if (t.dataset.catidx !== undefined) {
+      const i = Number(t.dataset.catidx), old = data.cats[i], nv = t.value.trim();
+      if (nv && old !== nv) {
+        data.cats[i] = nv;
+        for (const s of data.services) if (s.cat === old) s.cat = nv;
+        if (ui.cat === old) ui.cat = nv;
+        renderCats(); saveSoon();
+      }
+    }
+  });
+
+  document.addEventListener('change', async e => {
+    const t = e.target;
+    if (t.id === 'fStylist') ui.stylistId = t.value;
+    else if (t.id === 'agDate') { if (t.value) { ui.agendaDate = t.value; renderSheet(); } }
+    else if (t.id === 'agStylist') { ui.agendaStylist = t.value; renderSheet(); }
+    else if (t.id === 'anStylist') { ui.analyticsStylist = t.value; renderSheet(); }
+    else if (t.dataset.cidx !== undefined) {
+      const srv = data.services.find(s => s.id === ui.consumeSid);
+      const item = srv && srv.consume && srv.consume[Number(t.dataset.cidx)];
+      if (item) {
+        if (t.dataset.f === 'prodId') item.prodId = t.value;
+        if (t.dataset.f === 'qty') item.qty = round2(Math.max(0.01, parseNum(t.value)));
+        saveSoon();
+      }
+    }
+    else if (t.id === 'inLogo' && t.files[0]) {
+      try {
+        const url = await fileToDataUrl(t.files[0], 320, 0.85);
+        data.media.logo = { id: 'logo', data: url, ts: Date.now() };
+        saveNow(); renderStatus(); renderSheet(); toast('Logotipo guardado');
+      } catch { toast('No se pudo cargar la imagen'); }
+    }
+    else if (t.id === 'inAvatar' && t.files[0] && ui.clientForm) {
+      try {
+        const url = await fileToDataUrl(t.files[0], 360, 0.82);
+        if (ui.clientForm.avatarId) dropMedia(ui.clientForm.avatarId);
+        ui.clientForm.avatarId = saveMedia(url, 'avatar');
+        renderSheet();
+      } catch { toast('No se pudo cargar la foto'); }
+    }
+    else if (t.id === 'inClientPhoto' && t.files[0]) {
+      const c = data.clients[ui.clientKey];
+      if (!c) return;
+      try {
+        const url = await fileToDataUrl(t.files[0], 1100, 0.78);
+        const id = saveMedia(url, c.name);
+        if (!Array.isArray(c.photos)) c.photos = [];
+        c.photos.unshift({ id, ts: Date.now() });
+        saveNow(); renderSheet(); toast('Foto añadida');
+      } catch { toast('No se pudo guardar la foto'); }
+    }
+    else if (t.id === 'inReceipt' && t.files[0] && ui.expenseForm) {
+      try {
+        const url = await fileToDataUrl(t.files[0], 1100, 0.78);
+        if (ui.expenseForm.receiptId) dropMedia(ui.expenseForm.receiptId);
+        ui.expenseForm.receiptId = saveMedia(url, 'recibo');
+        renderSheet();
+      } catch { toast('No se pudo adjuntar la imagen'); }
+    }
+    else if (t.id === 'inRestore' && t.files[0]) {
+      try {
+        const parsed = JSON.parse(await t.files[0].text());
+        data = normalize(parsed);
+        ui.cart = [];
+        await saveNow();
+        renderAll();
+        closeSheet();
+        toast('Copia restaurada');
+      } catch {
+        toast('El archivo no es una copia válida');
+      }
+    }
+  });
+
+  document.addEventListener('submit', e => {
+    e.preventDefault();
+    const f = e.target;
+    if (f.id === 'frmFree') {
+      const price = round2(Math.max(0, parseNum(f.price.value)));
+      if (!price) { toast('Indica un importe mayor que cero'); return; }
+      const name = f.name.value.trim() || 'Importe libre';
+      ui.cart.push({ key: uid('l'), id: null, name, price, qty: 1 });
+      closeSheet();
+      renderTicket();
+    } else if (f.id === 'frmAddSt') {
+      const name = f.name.value.trim();
+      if (!name) return;
+      data.stylists.push({ id: uid('s'), name });
+      saveSoon(); renderControls(); renderSheet();
+    } else if (f.id === 'frmAddCat') {
+      const name = f.name.value.trim();
+      if (!name) return;
+      if (!data.cats.includes(name)) data.cats.push(name);
+      saveSoon(); renderCats(); renderSheet();
+    } else if (f.id === 'frmAddSrv') {
+      const name = f.name.value.trim();
+      const price = round2(Math.max(0, parseNum(f.price.value)));
+      const cat = f.cat.value.trim() || 'Otros';
+      if (!name) return;
+      if (!data.cats.includes(cat)) data.cats.push(cat);
+      data.services.push({ id: uid('c'), name, cat, price });
+      saveSoon(); renderCats(); renderGrid(); renderSheet();
+    } else if (f.id === 'frmAppt' && ui.agendaForm) {
+      const client = f.client.value.trim();
+      if (!client) return;
+      const item = {
+        id: ui.agendaForm.id || uid('a'),
+        date: f.date.value || todayKey(),
+        time: f.time.value || '10:00',
+        dur: Math.max(15, Number(f.dur && f.dur.value) || 30),
+        stylistId: f.stylistId.value,
+        client,
+        phone: f.phone.value.trim(),
+        serviceIds: [...ui.agendaForm.serviceIds],
+        note: f.note.value.trim(),
+        status: 'pending'
+      };
+      const idx = data.appointments.findIndex(x => x.id === item.id);
+      if (idx >= 0) { item.status = data.appointments[idx].status; data.appointments[idx] = item; }
+      else data.appointments.push(item);
+      const cl = getClient(client);
+      if (cl && item.phone && !cl.phone) cl.phone = item.phone;
+      ui.agendaDate = item.date;
+      saveNow(); renderAll(); openSheet('agenda');
+      toast('Cita guardada');
+    } else if (f.id === 'frmClient' && ui.clientForm) {
+      const name = f.name.value.trim();
+      if (!name) return;
+      const newK = clientKey(name);
+      const oldK = ui.clientForm.key;
+      const prev = oldK && data.clients[oldK] ? data.clients[oldK] : null;
+      if (oldK && oldK !== newK && prev) delete data.clients[oldK];
+      const existing = data.clients[newK] || prev || { photos: [] };
+      data.clients[newK] = {
+        name,
+        phone: f.phone.value.trim(),
+        formula: f.formula.value.trim(),
+        allergies: f.allergies.value.trim(),
+        notes: f.notes.value.trim(),
+        avatarId: ui.clientForm.avatarId || '',
+        photos: Array.isArray(existing.photos) ? existing.photos : []
+      };
+      ui.clientKey = newK;
+      saveNow(); renderStatus(); openSheet('clientView');
+      toast('Ficha guardada');
+    } else if (f.id === 'frmClose' && ui.closeForm) {
+      const st = todayStats();
+      const expected = round2((st.byMethod.Efectivo || 0) - st.cashExpenses);
+      const counted = String(f.counted.value).trim() !== '' ? round2(parseNum(f.counted.value)) : expected;
+      const diff = round2(counted - expected);
+      data.closures.unshift({ id: uid('z'), ts: Date.now(), date: st.key, total: st.total, expected, counted, diff, note: f.note.value.trim() });
+      saveNow(); openSheet('caja');
+      toast('Cierre de caja guardado');
+    } else if (f.id === 'frmExp' && ui.expenseForm) {
+      const concept = f.concept.value.trim();
+      const amount = round2(Math.max(0, parseNum(f.amount.value)));
+      if (!concept || !amount) { toast('Indica concepto e importe'); return; }
+      const date = f.date.value || todayKey();
+      data.expenses.push({ id: uid('g'), ts: Date.now(), date, concept, amount, cat: f.cat.value, method: f.method.value, receiptId: ui.expenseForm.receiptId || '' });
+      ui.expenseMonth = date.slice(0, 7);
+      saveNow(); renderAll(); openSheet('gastos');
+      toast('Gasto guardado');
+    } else if (f.id === 'frmProd' && ui.prodForm) {
+      const name = f.name.value.trim();
+      if (!name) return;
+      const item = {
+        id: ui.prodForm.id || uid('p'),
+        name,
+        stock: round2(parseNum(f.stock.value)),
+        min: round2(Math.max(0, parseNum(f.min.value))),
+        cost: round2(Math.max(0, parseNum(f.cost.value)))
+      };
+      const idx = data.products.findIndex(x => x.id === item.id);
+      if (idx >= 0) data.products[idx] = item; else data.products.push(item);
+      saveNow(); renderAll(); openSheet('stock');
+      toast('Producto guardado');
+    } else if (f.id === 'frmMove' && ui.moveForm) {
+      const qty = round2(Math.max(0, parseNum(f.qty.value)));
+      if (!qty) { toast('Indica una cantidad'); return; }
+      const p = data.products.find(x => x.id === ui.moveForm.prodId);
+      const reason = f.reason.value.trim() || (ui.moveForm.dir > 0 ? 'Entrada' : 'Consumo');
+      addStockMove(ui.moveForm.prodId, qty * ui.moveForm.dir, reason);
+      if (ui.moveForm.dir > 0 && f.expense) {
+        const exp = round2(Math.max(0, parseNum(f.expense.value)));
+        if (exp > 0 && p) data.expenses.push({ id: uid('g'), ts: Date.now(), date: todayKey(), concept: `Compra ${p.name} (${NUM.format(qty)} uds)`, amount: exp, cat: 'Productos y tintes', method: 'Tarjeta' });
+      }
+      saveNow(); renderAll(); openSheet('stock');
+      toast('Stock actualizado');
+    } else if (f.id === 'frmAddConsume') {
+      const srv = data.services.find(s => s.id === ui.consumeSid);
+      const qty = round2(Math.max(0.01, parseNum(f.qty.value)));
+      if (srv && f.prodId.value) {
+        if (!Array.isArray(srv.consume)) srv.consume = [];
+        srv.consume.push({ prodId: f.prodId.value, qty });
+        saveNow(); renderSheet();
+      }
+    }
+  });
+
+  document.addEventListener('toggle', e => {
+    if (e.target && e.target.classList && e.target.classList.contains('tbl')) ui.analyticsOpen = e.target.open;
+  }, true);
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && ui.sheet) closeSheet();
+  });
+
+  /* ---------- Inicio ---------- */
+  (async () => {
+    const saved = await store.load();
+    data = normalize(saved);
+    ui.stylistId = data.lastStylist;
+    ui.method = data.lastMethod;
+    if (!saved) await saveNow();
+    renderAll();
+    setInterval(renderReminders, 30000);
+  })();
+})();
+</script>
+</body></html>
