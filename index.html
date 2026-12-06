@@ -645,6 +645,7 @@ if(S.sheet==='fxedit')return renderFxEdit();
 if(S.sheet==='lab')return renderLab();
 if(S.sheet==='wheel')return renderWheel();
 if(S.sheet==='guide')return renderGuide();
+if(S.sheet==='tickets')return renderTickets();
 if(S.sheet==='combos')return renderCombos();
 if(S.sheet==='cmbedit')return renderCmbEdit();
 }
@@ -705,6 +706,7 @@ return '<div class="sale'+(s.void?' void':'')+'"><div class="row"><span>#'+s.n+'
 }).join('')||'<div class="muted">No hay ventas este día.</div>';
 const stl=Object.keys(c.st).map(k=>'<div class="row"><span>'+esc(k)+' <span class="muted small">('+c.st[k].n+')</span></span><b class="num">'+money(c.st[k].t)+'</b></div>').join('')||'<div class="muted">Sin ventas.</div>';
 shell(head('Caja del día')+bkNudge()+
+'<button class="btn" type="button" data-act="tickets">Ver todos los tickets</button>'+
 '<label class="fld">Día<input id="cjDay" type="date" value="'+S.viewDay+'"></label>'+
 '<div class="card"><div class="row big"><span class="muted">Total vendido</span><b class="num">'+money(c.total)+'</b></div>'+
 '<div class="row num"><span class="muted">Ventas</span><b>'+c.ok.length+'</b></div>'+
@@ -1543,6 +1545,7 @@ shell('<div class="sh"><h2>'+(x.id?'Editar producto':'Nuevo producto')+'</h2><bu
 '<label class="fld">Nombre<input id="stName" value="'+esc(x.name)+'" placeholder="Ej. Tinte 6.0" autocomplete="off"></label>'+
 '<div class="two"><label class="fld">Unidad<select id="stUnit">'+UNITS.map(u=>'<option'+(u===x.unit?' selected':'')+'>'+u+'</option>').join('')+'</select></label>'+
 '<label class="fld">Aviso cuando quede<input id="stMin" inputmode="decimal" value="'+esc(x.min)+'" placeholder="0 = sin aviso" autocomplete="off"></label></div>'+
+(x.unit==='ud'?'<label class="fld">Cada unidad pesa (g) <span class="muted small">(para mezclar en gramos)</span><input id="stGper" inputmode="decimal" value="'+esc(x.gper||'')+'" placeholder="Ej. 100" autocomplete="off"></label>':'')+
 '<div class="two"><label class="fld">Envase: cuánto trae<input id="stPack" inputmode="decimal" value="'+esc(x.pack)+'" placeholder="Ej. 60" autocomplete="off"></label>'+
 '<label class="fld">Precio del envase (€)<input id="stPrice" inputmode="decimal" value="'+esc(x.price)+'" placeholder="Ej. 7,50" autocomplete="off"></label></div>'+
 (x.id?'':'<label class="fld">Cantidad que tienes ahora<input id="stQty" inputmode="decimal" value="'+esc(x.qty)+'" placeholder="0" autocomplete="off"></label>')+
@@ -1597,10 +1600,10 @@ const x=S.st,name=String(x.name||'').trim();
 if(!name){toast('Escribe el nombre');return}
 const min=Math.max(0,num(x.min));
 try{
-if(x.id)await dbPatch('stock',S.stock,x.id,{name,unit:x.unit,min,pack:Math.max(0,num(x.pack)),price:Math.max(0,num(x.price))});
+if(x.id)await dbPatch('stock',S.stock,x.id,{name,unit:x.unit,gper:x.unit==='ud'?Math.max(0,num(x.gper)):0,min,pack:Math.max(0,num(x.pack)),price:Math.max(0,num(x.price))});
 else{
 const qty=Math.max(0,num(x.qty));
-const it={id:'p'+Date.now()+Math.random().toString(36).slice(2,4),name,unit:x.unit,min,pack:Math.max(0,num(x.pack)),price:Math.max(0,num(x.price)),qty:0,created:Date.now()};
+const it={id:'p'+Date.now()+Math.random().toString(36).slice(2,4),name,unit:x.unit,gper:x.unit==='ud'?Math.max(0,num(x.gper)):0,min,pack:Math.max(0,num(x.pack)),price:Math.max(0,num(x.price)),qty:0,created:Date.now()};
 await dbPut('stock',S.stock,it);
 if(qty>0)await addMove(it.id,qty,'ajuste','','Cantidad inicial');
 }
@@ -1623,8 +1626,8 @@ else await addMove(s.id,q-s.qty,'ajuste','','Recuento');
 S.mv=null;renderTop();toast('Stock actualizado');openSheet('stock');
 }
 function stField(t){
-const f={stName:'name',stUnit:'unit',stMin:'min',stQty:'qty',stPack:'pack',stPrice:'price'}[t.id];
-if(f&&S.st){S.st[f]=t.value;return true}
+const f={stName:'name',stUnit:'unit',stMin:'min',stQty:'qty',stPack:'pack',stPrice:'price',stGper:'gper'}[t.id];
+if(f&&S.st){S.st[f]=t.value;if(t.id==='stUnit'&&t.tagName==='SELECT'&&(t.value==='ud')!==!!$('#stGper'))renderStEdit();return true}
 const g={mvQty:'qty',mvCost:'cost'}[t.id];
 if(g&&S.mv){S.mv[g]=t.value;return true}
 if(t.id==='mvExp'&&S.mv){S.mv.exp=!!t.checked;return true}
@@ -1638,8 +1641,8 @@ return false;
 }
 function stAction(a,d){
 if(a==='stock'){S.stAsk=null;openSheet('stock');return true}
-if(a==='stnew'){S.st={id:'',name:'',unit:'ud',min:'',qty:'',pack:'',price:''};openSheet('stedit');return true}
-if(a==='stedit'){const s=stById(d.id);if(!s)return true;S.st={id:s.id,name:s.name,unit:s.unit,min:s.min?String(s.min):'',qty:'',pack:s.pack?String(s.pack).replace('.',','):'',price:s.price?String(s.price).replace('.',','):''};S.stAsk=null;openSheet('stedit');return true}
+if(a==='stnew'){S.st={id:'',name:'',unit:'ud',gper:'',min:'',qty:'',pack:'',price:''};openSheet('stedit');return true}
+if(a==='stedit'){const s=stById(d.id);if(!s)return true;S.st={id:s.id,name:s.name,unit:s.unit,gper:s.gper?String(s.gper).replace('.',','):'',min:s.min?String(s.min):'',qty:'',pack:s.pack?String(s.pack).replace('.',','):'',price:s.price?String(s.price).replace('.',','):''};S.stAsk=null;openSheet('stedit');return true}
 if(a==='stback'){S.st=null;S.stAsk=null;openSheet('stock');return true}
 if(a==='stsave'){stSave();return true}
 if(a==='stdelask'){S.stAsk=S.st&&S.st.id;renderStEdit();return true}
@@ -1690,6 +1693,7 @@ if(!s){return}
 if(s.void){toast('Un ticket anulado no se puede corregir');return}
 S.se={id:s.id,from:from||'caja',lines:clone(s.lines||[]).map(l=>({id:l.id||'',name:l.name,price:l.price,qty:l.qty,cat:l.cat||'',save:l.save||0})),
 disc:s.disc?String(s.disc).replace('.',','):'',tip:s.tip?String(s.tip).replace('.',','):'',method:s.method,stylist:s.stylist||'',client:s.client||'',taxRate:s.taxRate!=null?s.taxRate:S.cfg.tax,add:S.cat,orig:{total:s.total,method:s.method,stylist:s.stylist||'',client:s.client||'',lines:clone(s.lines||[]),disc:s.disc,tip:s.tip}};
+const dt=new Date(s.ts);S.se.date=s.day||dayKey(s.ts);S.se.h=pad(dt.getHours());S.se.m=pad(dt.getMinutes());S.se.ts0=s.ts;
 openSheet('saleedit');
 }
 function seTot(){
@@ -1709,7 +1713,13 @@ const lines=x.lines.map((l,i)=>'<div class="sline"><input data-se="name" data-i=
 '<button class="x" type="button" data-act="selx" data-i="'+i+'" aria-label="Quitar línea">×</button></div>').join('')||'<div class="muted small">El ticket no tiene líneas.</div>';
 const chips=CATS.map(c=>'<button class="chip" type="button" data-act="secat" data-cat="'+c+'" aria-pressed="'+(x.add===c)+'">'+c+'</button>').join('');
 const pick=S.cfg.items.filter(i=>i.cat===x.add).map(i=>'<button class="chip" type="button" data-act="seadd" data-id="'+esc(i.id)+'">'+esc(i.name)+' · '+money(i.price)+'</button>').join('')||'<span class="muted small">Nada en esta categoría.</span>';
+const mins=[];for(let m=0;m<60;m+=5)mins.push(m);if(!mins.includes(+x.m)){mins.push(+x.m);mins.sort((a,b)=>a-b)}
+const oH=Array.from({length:24},(_,h)=>'<option value="'+pad(h)+'"'+(pad(h)===x.h?' selected':'')+'>'+pad(h)+'</option>').join('');
+const oM=mins.map(m=>'<option value="'+pad(m)+'"'+(pad(m)===x.m?' selected':'')+'>'+pad(m)+'</option>').join('');
 shell('<div class="sh"><h2>Corregir ticket #'+esc(s?s.n:'')+'</h2><button class="btn sm" type="button" data-act="seback">Volver</button></div>'+
+'<div class="card"><h3>Fecha y hora del ticket</h3><div class="two"><label class="fld">Día<input id="seDate" type="date" value="'+esc(x.date)+'" max="'+dayKey(Date.now())+'"></label>'+
+'<div class="fld"><span>Hora</span><div class="tsel"><select id="seH" aria-label="Hora">'+oH+'</select><b>:</b><select id="seM" aria-label="Minutos">'+oM+'</select></div></div></div>'+
+'<div class="muted small">Si se te olvidó cobrarlo el día que era, cámbialo aquí. El ticket pasa a la caja de ese día.</div></div>'+
 '<div class="card"><h3>Líneas (concepto · cant. · precio)</h3>'+lines+'</div>'+
 '<div class="card"><h3>Añadir servicio</h3><div class="chips">'+chips+'</div><div class="chips">'+pick+'</div></div>'+
 '<div class="two"><label class="fld">Descuento (€)<input id="seDisc" inputmode="decimal" value="'+esc(x.disc)+'" autocomplete="off"></label>'+
@@ -1732,6 +1742,9 @@ else if(f==='qty')l.qty=Math.max(0,Math.floor(num(t.value)));
 else l.price=Math.max(0,num(t.value));
 seTot();return true;
 }
+if(t.id==='seDate'){if(t.value)x.date=t.value;return true}
+if(t.id==='seH'){x.h=t.value;return true}
+if(t.id==='seM'){x.m=t.value;return true}
 const m={seDisc:'disc',seTip:'tip',seMeth:'method',seSty:'stylist',seCli:'client'}[t.id];
 if(m){x[m]=t.value;seTot();return true}
 return false;
@@ -1744,9 +1757,15 @@ if(!lines.length){toast('El ticket necesita al menos una línea. Si es un error,
 const c=seCalc(Object.assign({},x,{lines}));
 const cash=x.method==='efectivo';
 const client=String(x.client||'').trim();
-const edits=(s.edits||[]).concat([{ts:Date.now(),prevTotal:x.orig.total,prevMethod:x.orig.method,prevClient:x.orig.client,prevStylist:x.orig.stylist,prevLines:x.orig.lines}]);
+const dp=String(x.date||'').split('-').map(Number);
+let newTs=s.ts;
+if(dp.length===3&&dp.every(isFinite)){newTs=new Date(dp[0],dp[1]-1,dp[2],+x.h||0,+x.m||0,0,0).getTime()}
+if(newTs>Date.now()){toast('La fecha y la hora no pueden ser futuras');return}
+const moved=hhmm(newTs)!==hhmm(s.ts)||dayKey(newTs)!==s.day;
+const edits=(s.edits||[]).concat([{ts:Date.now(),prevTs:s.ts,prevTotal:x.orig.total,prevMethod:x.orig.method,prevClient:x.orig.client,prevStylist:x.orig.stylist,prevLines:x.orig.lines}]);
 const patch={lines:lines.map(l=>({id:l.id||'',name:String(l.name).trim(),price:r2(l.price),qty:l.qty,cat:l.cat||'',save:+l.save||0})),sub:c.sub,disc:c.disc,tip:c.tip,tax:c.tax,total:c.total,method:x.method,stylist:x.stylist,client,
 given:c.total,change:0,edits};
+if(moved){patch.ts=newTs;patch.day=dayKey(newTs)}
 try{
 const cl=await ensureClient(client,true);
 patch.clientId=cl?cl.id:'';
@@ -1755,13 +1774,14 @@ await patchSale(s.id,patch);
 let msg='Ticket corregido';
 try{const m=await applySaleStock(S.sales.find(v=>v.id===s.id));if(m)msg+='. '+m}catch(e){}
 const from=x.from,fresh=S.sales.find(v=>v.id===s.id);
-S.se=null;renderTop();toast(msg);
-if(from==='receipt')openSheet('receipt',fresh);else openSheet('caja');
+S.se=null;renderTop();toast(moved?'Ticket corregido y movido al '+tkDayLabel(patch.day):msg);
+if(moved)S.viewDay=patch.day;
+if(from==='receipt')openSheet('receipt',fresh);else if(from==='tickets')openSheet('tickets');else openSheet('caja');
 }catch(e){toast('No se pudo guardar la corrección')}
 }
 function seAction(a,d){
 if(a==='seopen'){seOpen(d.id,d.from);return true}
-if(a==='seback'){const f=S.se&&S.se.from,id=S.se&&S.se.id;S.se=null;if(f==='receipt'){const s=S.sales.find(v=>v.id===id);if(s)return openSheet('receipt',s),true}openSheet('caja');return true}
+if(a==='seback'){const f=S.se&&S.se.from,id=S.se&&S.se.id;S.se=null;if(f==='receipt'){const s=S.sales.find(v=>v.id===id);if(s)return openSheet('receipt',s),true}openSheet(f==='tickets'?'tickets':'caja');return true}
 if(a==='selx'){S.se.lines.splice(+d.i,1);renderSaleEdit();return true}
 if(a==='secat'){S.se.add=d.cat;renderSaleEdit();return true}
 if(a==='seadd'){
@@ -2368,10 +2388,15 @@ return false;
 }
 Object.assign(S,{lab:null,labFrom:'stock'});
 const labLine=()=>({sid:'',name:'',amt:'',ratio:'1',pack:'60',price:''});
-const labBlank=()=>({mode:'pct',total:'50',lines:[labLine(),labLine()],oxSid:'',oxName:'Oxidante',oxPack:'1000',oxPrice:'',client:'',note:'',deduct:true});
-const isGml=s=>s&&(s.unit==='g'||s.unit==='ml');
+const labBlank=()=>({mode:'g',total:'50',lines:[labLine(),labLine()],oxSid:'',oxName:'Oxidante',oxPack:'1000',oxPrice:'',client:'',note:'',deduct:true});
+const gPer=s=>!s?0:(s.unit==='g'||s.unit==='ml')?1:(s.unit==='kg'||s.unit==='l')?1000:(s.unit==='ud'&&+s.gper>0?+s.gper:0);
+const isGml=s=>gPer(s)>0;
 function labCost(s,pack,price){
-if(isGml(s))return{cpg:unitCost(s),pack:+s.pack||0};
+const k=gPer(s);
+if(k>0){
+const u=s.unit==='ud'?(+s.price>0?s.price/Math.max(1,+s.pack||1):0):unitCost(s);
+return{cpg:u/k,pack:s.unit==='ud'?+s.gper:(+s.pack||0)*k};
+}
 const p=Math.max(0,num(pack)),pr=Math.max(0,num(price));
 return{cpg:p>0&&pr>0?pr/p:0,pack:p};
 }
@@ -2415,8 +2440,13 @@ return '<select '+attr+(idx!=null?' data-i="'+idx+'"':'')+'><option value="">Otr
 }
 function labManual(s,prefix,vals,idx){
 const linked=isGml(s);
-if(linked)return '<div class="muted small num">Precio del stock: '+(unitCost(s)?unitCost(s).toFixed(3).replace('.',',')+' €/'+esc(s.unit):'sin precio de envase')+'</div>';
 const a=(k)=>prefix+'="'+k+'"'+(idx!=null?' data-i="'+idx+'"':'');
+if(linked){
+const c=labCost(s);
+return '<div class="muted small num">'+(s.unit==='ud'?'Cada unidad pesa '+qfmt(s.gper)+' g (se cambia en Stock). ':'')+'Precio del stock: '+(c.cpg?c.cpg.toFixed(3).replace('.',',')+' €/g':'sin precio de envase')+'</div>';
+}
+if(s&&s.unit==='ud'&&idx!=null)return '<div class="muted small">Este producto está en unidades. Dime cuánto pesa cada una y podrás mezclar en gramos.</div>'+
+'<label class="fld">Cada unidad pesa (g)<input '+a('gper')+' inputmode="decimal" value="" placeholder="Ej. 100" autocomplete="off"></label>';
 return (s?'<div class="muted small">Este producto no está en gramos: escribe el tubo y su precio.</div>':'')+
 '<div class="two"><label class="fld">Tubo o envase (g)<input '+a('pack')+' inputmode="decimal" value="'+esc(vals.pack)+'" autocomplete="off"></label>'+
 '<label class="fld">Precio (€)<input '+a('price')+' inputmode="decimal" value="'+esc(vals.price)+'" placeholder="0,00" autocomplete="off"></label></div>';
@@ -2454,7 +2484,7 @@ labManual(os,'data-lbo',{pack:L.oxPack,price:L.oxPrice},null).replace('Tubo o en
 '<div class="two"><button class="btn" type="button" data-act="wheelopen">Círculo cromático</button><button class="btn" type="button" data-act="guide">Guía de trabajos</button></div>');
 }
 function labUpd(){const el=$('#labRes');if(el)el.innerHTML=labResult()}
-function labField(t){
+function labField(t,ch){
 const L=S.lab;if(!L)return false;
 const d=t.dataset||{};
 if(d.lb){
@@ -2463,6 +2493,12 @@ if(d.lb==='sid'){
 l.sid=t.value;const s=stById(l.sid);
 if(s&&S.cfg.labRatio&&S.cfg.labRatio[s.id]!=null)l.ratio=String(S.cfg.labRatio[s.id]).replace('.',',');
 renderLab();return true;
+}
+if(d.lb==='gper'){
+if(!ch)return true;
+const v=Math.max(0,num(t.value)),s=l.sid?stById(l.sid):null;
+if(s&&v>0){dbPatch('stock',S.stock,s.id,{gper:v}).then(()=>{renderLab();toast('Guardado: cada unidad pesa '+qfmt(v)+' g')}).catch(()=>toast('No se pudo guardar'))}
+return true;
 }
 l[d.lb]=t.value;labUpd();return true;
 }
@@ -2488,7 +2524,7 @@ S.cfg.labRatio=Object.assign({},S.cfg.labRatio||{});
 L.lines.forEach(l=>{if(l.sid&&String(l.ratio).trim()!=='')S.cfg.labRatio[l.sid]=Math.max(0,num(l.ratio))});
 saveCfg();
 if(L.deduct){
-const use=(s,q)=>{if(!isGml(s)||q<=0)return Promise.resolve();return addMove(s.id,-Math.round(q*100)/100,'uso','','Mezcla '+cl.name)};
+const use=(s,q)=>{const k=gPer(s);if(!k||q<=0)return Promise.resolve();return addMove(s.id,-Math.round(q/k*1000)/1000,'uso','','Mezcla '+cl.name)};
 for(const r of c.rows)if(r.s)await use(r.s,r.g);
 if(c.os)await use(c.os,c.oxg);
 renderTop();
@@ -2821,6 +2857,67 @@ applyLook();saveCfg();
 if(S.sheet==='settings')renderSettings();
 return true;
 }
+const MES=['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
+Object.assign(S,{tk:{q:'',month:dayKey(Date.now()).slice(0,7),limit:80}});
+const tkNz=s=>String(s==null?'':s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+function tkShift(m,d){
+const p=m.split('-'),t=new Date(+p[0],+p[1]-1+d,1);
+return t.getFullYear()+'-'+pad(t.getMonth()+1);
+}
+function tkDayLabel(day){
+const p=day.split('-'),d=new Date(+p[0],+p[1]-1,+p[2]);
+const w=['dom','lun','mar','mié','jue','vie','sáb'][d.getDay()];
+return w+' '+(+p[2])+' '+MES[+p[1]-1].slice(0,3)+' '+p[0];
+}
+function tkInner(){
+const t=S.tk,q=tkNz(t.q).trim();
+let list=S.sales.filter(s=>!t.month||(s.day||'').slice(0,7)===t.month);
+if(q){
+list=list.filter(s=>{
+const hay=tkNz('#'+s.n+' '+(s.client||'')+' '+(s.stylist||'')+' '+mname(s.method)+' '+s.day+' '+(s.lines||[]).map(l=>l.name).join(' ')+' '+String(s.total).replace('.',','));
+return q.split(/\s+/).every(w=>hay.includes(w));
+});
+}
+list=list.slice().sort((a,b)=>b.ts-a.ts);
+const ok=list.filter(s=>!s.void),tot=r2(ok.reduce((a,s)=>a+s.total,0));
+const sum='<div class="row num"><span class="muted">'+ok.length+(ok.length===1?' ticket':' tickets')+(list.length>ok.length?' · '+(list.length-ok.length)+' anulados':'')+'</span><b>'+money(tot)+'</b></div>';
+let h='',cur='',shown=0;
+const byDay={};ok.forEach(s=>{byDay[s.day]=r2((byDay[s.day]||0)+s.total)});
+for(const s of list){
+if(shown>=t.limit)break;
+if(s.day!==cur){cur=s.day;h+='<div class="row small" style="margin-top:10px"><b>'+tkDayLabel(cur)+'</b><span class="muted num">'+money(byDay[cur]||0)+'</span></div>'}
+h+='<div class="sale'+(s.void?' void':'')+'"><div class="row"><span>#'+s.n+' · '+hhmm(s.ts)+' · '+mname(s.method)+(s.stylist?' · '+esc(s.stylist):'')+(s.edits&&s.edits.length?' · editado':'')+'</span><b class="num">'+money(s.total)+'</b></div>'+
+'<div class="muted small">'+(s.lines||[]).map(l=>(l.qty>1?l.qty+'× ':'')+esc(l.name)).join(', ')+(s.client?' — '+esc(s.client):'')+'</div>'+
+'<div class="row"><span>'+(s.void?'<span class="muted small">Anulado</span>':'')+'</span><span><button class="btn sm" type="button" data-act="tkview" data-id="'+esc(s.id)+'">Ver</button> '+(s.void?'':'<button class="btn sm" type="button" data-act="seopen" data-id="'+esc(s.id)+'" data-from="tickets">Corregir · fecha</button>')+'</span></div></div>';
+shown++;
+}
+if(!list.length)h='<div class="muted">No hay tickets con ese filtro.</div>';
+else if(shown<list.length)h+='<button class="btn" type="button" data-act="tkmore">Mostrar más ('+(list.length-shown)+')</button>';
+return{sum,h};
+}
+function tkRefresh(){const r=tkInner(),a=$('#tkSum'),b=$('#tkRows');if(a)a.innerHTML=r.sum;if(b)b.innerHTML=r.h}
+function renderTickets(){
+const t=S.tk,r=tkInner();
+const lab=t.month?MES[+t.month.slice(5)-1]+' de '+t.month.slice(0,4):'Todos los meses';
+shell(head('Todos los tickets')+
+'<label class="fld">Buscar<input id="tkQ" type="search" value="'+esc(t.q)+'" placeholder="Cliente, servicio, número, estilista…" autocomplete="off"></label>'+
+'<div class="mnav"><button class="btn sm" type="button" data-act="tkprev" aria-label="Mes anterior"'+(t.month?'':' disabled')+'>‹</button><b>'+lab+'</b><button class="btn sm" type="button" data-act="tknext" aria-label="Mes siguiente"'+(t.month?'':' disabled')+'>›</button></div>'+
+'<button class="btn sm" type="button" data-act="tkall">'+(t.month?'Ver todos los meses':'Ver un solo mes')+'</button>'+
+'<div class="card" id="tkSum">'+r.sum+'</div><div id="tkRows">'+r.h+'</div>');
+}
+function tkField(t){
+if(t.id!=='tkQ')return false;
+S.tk.q=t.value;S.tk.limit=80;tkRefresh();return true;
+}
+function tkAction(a,d){
+if(a==='tickets'){S.tk.limit=80;openSheet('tickets');return true}
+if(!/^tk/.test(a))return false;
+if(a==='tkprev'||a==='tknext'){if(S.tk.month){S.tk.month=tkShift(S.tk.month,a==='tkprev'?-1:1);S.tk.limit=80;renderTickets()}return true}
+if(a==='tkall'){S.tk.month=S.tk.month?'':dayKey(Date.now()).slice(0,7);S.tk.limit=80;renderTickets();return true}
+if(a==='tkmore'){S.tk.limit+=80;tkRefresh();return true}
+if(a==='tkview'){const s=S.sales.find(v=>v.id===d.id);if(s)openSheet('receipt',s);return true}
+return false;
+}
 function renderSettings(){
 const c=S.cfg;
 const groups=CATS.map(cat=>{
@@ -3005,7 +3102,7 @@ if(h){anTip(+h.dataset.m);return}
 const b=e.target.closest('[data-act]');if(!b)return;
 const a=b.dataset.act,d=b.dataset;
 if(/^ap/.test(a))setTimeout(checkReminders,150);
-if(clAction(a,d)||exAction(a,d)||anAction(a,d)||stAction(a,d)||seAction(a,d)||remAction(a,d)||waAction(a,d)||photoAction(a,d)||teamAction(a,d)||colorAction(a,d)||calAction(a,d)||fxAction(a,d)||labAction(a,d)||guideAction(a,d)||cmbAction(a,d)||lookAction(a,d))return;
+if(clAction(a,d)||exAction(a,d)||anAction(a,d)||stAction(a,d)||seAction(a,d)||remAction(a,d)||waAction(a,d)||photoAction(a,d)||teamAction(a,d)||colorAction(a,d)||calAction(a,d)||fxAction(a,d)||labAction(a,d)||guideAction(a,d)||cmbAction(a,d)||lookAction(a,d)||tkAction(a,d))return;
 if(a==='bkexport')bkExport();
 else if(a==='bkcopy')bkCopy();
 else if(a==='bkgo')bkRestore();
@@ -3020,12 +3117,12 @@ const t=e.target;
 if(t.dataset&&t.dataset.rc)return;
 if(stField(t))return;
 if(t.id==='clQ'){S.cq=t.value;const l=$('#clList');if(l)l.innerHTML=clListHtml();return}
-if(exField(t)||seField(t)||fxField(t)||labField(t)||cmbField(t))return;
+if(exField(t)||seField(t)||fxField(t)||labField(t)||cmbField(t)||tkField(t))return;
 if(S.tech&&(t.id==='tcText'||t.id==='tcDate'))S.tech[t.id==='tcText'?'text':'date']=t.value;
 });
 document.addEventListener('change',e=>{
 const t=e.target;
-if(exField(t)||stField(t)||remField(t)||waField(t)||phNote(t)||payField(t)||catField(t)||fxField(t)||labField(t)||cmbField(t))return;
+if(exField(t)||stField(t)||remField(t)||waField(t)||phNote(t)||payField(t)||catField(t)||fxField(t)||labField(t,true)||cmbField(t))return;
 if(t.id==='logoFile'||t.id==='clAvatar'||t.id==='clPhoto'){photoField(t).then(()=>{t.value=''});return}
 if(t.id==='bkFile'){if(t.files&&t.files[0])bkRead(t.files[0]);return}
 if(t.id==='rcTech'){saveRcTech(true);return}
