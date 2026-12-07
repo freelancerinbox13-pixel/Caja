@@ -57,6 +57,11 @@ color-scheme:dark;
 .chist{display:flex;justify-content:space-between;gap:8px;width:100%;padding:8px 0;border-bottom:1px solid var(--line);text-align:left;min-width:0}
 .chist span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .plrow{display:grid;grid-template-columns:1fr 84px auto;gap:6px;margin-bottom:6px;align-items:center}
+.cb{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.cb.lift{z-index:40;box-shadow:0 8px 20px rgba(0,0,0,.35);opacity:.96;outline:2px solid var(--accent)}
+.cc.drop{background:var(--surface2)}
+.chead .am{display:block;font-size:9px;color:var(--muted);line-height:1.1}
+.mvtip{position:fixed;z-index:300;pointer-events:none;background:var(--ink);color:var(--bg);padding:5px 9px;border-radius:8px;font:600 12px var(--font-d);white-space:nowrap}
 :root[data-accent]{
 --bg:hsl(var(--h) var(--bs) 94%); --surface:#FFFFFF; --surface2:hsl(var(--h) var(--bs) 90%); --ink:hsl(var(--h) 30% 10%); --muted:hsl(var(--h) 10% 38%);
 --line:hsl(var(--h) var(--bs) 83%); --accent:hsl(var(--h) var(--as) var(--al)); --accent-ink:#FFFFFF; --grid:hsl(var(--h) var(--bs) 88%); --axis:hsl(var(--h) var(--bs) 76%);
@@ -844,7 +849,7 @@ shell(head('Agenda')+
 agStyChips()+
 (wk?'':'<div class="row"><b>'+esc(dayLabel(day))+'</b><span class="muted small">'+list.length+(list.length===1?' cita':' citas')+(pend?' · '+pend+' por cobrar':'')+'</span></div>')+
 '<button class="btn primary" type="button" data-act="apnew">Nueva cita</button>'+
-(v==='lista'?'<div class="card list">'+rows+'</div>':calHtml(v)));
+agEstCard(v)+(v==='lista'?'<div class="card list">'+rows+'</div>':calHtml(v)));
 }
 function renderApptForm(){
 const a=S.ap;if(!a)return openSheet('agenda');
@@ -2150,13 +2155,13 @@ return '<div class="cc">'+lines+blocks+now+'</div>';
 let head='';
 if(week){
 head='<div class="chead"><span></span>'+days.map(k=>{
-const d=keyToDate(k),n=vis.filter(a=>a.date===k&&a.status==='pendiente').length;
-return '<button type="button" class="'+(k===today?'tdy':'')+'" data-act="caday" data-d="'+k+'"><small>'+d.toLocaleDateString('es-ES',{weekday:'narrow'}).toUpperCase()+'</small><b>'+d.getDate()+'</b>'+(n?'<em>'+n+'</em>':'')+'</button>';
+const d=keyToDate(k),pl=vis.filter(a=>a.date===k&&a.status==='pendiente'),n=pl.length,sm=pl.reduce((s,a)=>s+apTotal(a),0);
+return '<button type="button" class="'+(k===today?'tdy':'')+'" data-act="caday" data-d="'+k+'"><small>'+d.toLocaleDateString('es-ES',{weekday:'narrow'}).toUpperCase()+'</small><b>'+d.getDate()+'</b>'+(n?'<em>'+n+'</em><span class="am">'+eur0(sm)+'</span>':'')+'</button>';
 }).join('')+'</div>';
 }
-return '<div class="cal'+(week?' wk':'')+'">'+head+'<div class="cbody" style="height:'+H+'px"><div class="ch">'+hours+'</div>'+cols+'</div></div>'+
+return '<div class="cal'+(week?' wk':'')+'">'+head+'<div class="cbody" data-t0="'+t0+'" data-hp="'+hp+'" style="height:'+H+'px"><div class="ch">'+hours+'</div>'+cols+'</div></div>'+
 (vis.length?'':'<div class="muted small">No hay citas '+(week?'esta semana':'este día')+'.</div>')+
-'<div class="muted small">Toca una cita para editarla o cobrarla.</div>';
+'<div class="muted small">Toca una cita para editarla o cobrarla. Mantén pulsada una cita pendiente y arrástrala para cambiar su hora'+(week?' o su día':'; arrástrala hacia un lado para pasarla a otro día')+'.</div>';
 }
 const CAT_DEF=CATS.slice(),EXCAT_DEF=EXCATS.slice(),HCAT_DEF=HCATS.slice();
 const cleanName=v=>String(v==null?'':v).replace(/[<>"'&`]/g,'').replace(/\s+/g,' ').trim().slice(0,30);
@@ -3124,6 +3129,124 @@ else if(k==='.'||k===','){calcKey('.');e.preventDefault()}
 else if(k==='Enter'||k==='='){calcKey('=');e.preventDefault()}
 else if(k==='Backspace'){calcKey('B');e.preventDefault()}
 });
+const eur0=v=>S.cfg.discreet?'•••':Math.round(v)+'€';
+function agEst(days){
+const vis=S.appts.filter(a=>days.includes(a.date)&&(!S.agSty||a.stylist===S.agSty));
+return days.map(k=>{
+const l=vis.filter(a=>a.date===k),p=l.filter(a=>a.status==='pendiente'),c=l.filter(a=>a.status==='cobrada');
+return{k,n:p.length,pend:r2(p.reduce((s,a)=>s+apTotal(a),0)),empty:p.filter(a=>!(a.items||[]).length).length,
+done:r2(c.reduce((s,a)=>{const sl=a.saleId?S.sales.find(x=>x.id===a.saleId):null;return s+(sl&&!sl.void?sl.total:apTotal(a))},0)),nd:c.length};
+});
+}
+function agEstCard(v){
+const wk=v==='semana',days=wk?weekDays(S.agDay):[S.agDay],E=agEst(days);
+const tp=r2(E.reduce((s,x)=>s+x.pend,0)),tn=E.reduce((s,x)=>s+x.n,0),td=r2(E.reduce((s,x)=>s+x.done,0)),te=E.reduce((s,x)=>s+x.empty,0);
+if(!tn&&!td)return '';
+let h='<div class="card num"><h3>Estimación de ingresos</h3>';
+if(wk){
+h+=E.map(x=>{
+if(!x.n&&!x.nd)return '';
+return '<div class="row small"><span>'+esc(keyToDate(x.k).toLocaleDateString('es-ES',{weekday:'short',day:'numeric'}))+' <span class="muted">· '+x.n+(x.n===1?' cita':' citas')+'</span></span><b>'+mny(x.pend)+'</b></div>';
+}).join('');
+h+='<div class="row"><span>Previsto esta semana <span class="muted small">· '+tn+(tn===1?' cita pendiente':' citas pendientes')+'</span></span><b>'+mny(tp)+'</b></div>';
+if(td)h+='<div class="row small"><span class="muted">Ya cobrado en citas</span><span>'+mny(td)+'</span></div><div class="row small"><span class="muted">Total semana (cobrado + previsto)</span><b>'+mny(r2(tp+td))+'</b></div>';
+}else{
+h+='<div class="row"><span>Previsto <span class="muted small">· '+tn+(tn===1?' cita pendiente':' citas pendientes')+'</span></span><b>'+mny(tp)+'</b></div>';
+if(td)h+='<div class="row small"><span class="muted">Ya cobrado en citas</span><span>'+mny(td)+'</span></div><div class="row small"><span class="muted">Total del día (cobrado + previsto)</span><b>'+mny(r2(tp+td))+'</b></div>';
+}
+h+='<div class="muted small">Suma los servicios de cada cita a precio de lista, sin descuentos ni propinas.'+(te?' '+te+(te===1?' cita sin servicios no suma.':' citas sin servicios no suman.'):'')+'</div></div>';
+return h;
+}
+const MV={t:null,pre:null,drag:null,swallow:false,tip:null,raf:0};
+function mvCancel(){clearTimeout(MV.t);MV.t=null;MV.pre=null}
+function mvStart(){
+const p=MV.pre;MV.t=null;if(!p)return;
+const a=S.appts.find(x=>x.id===p.id);
+if(!a||!p.b.isConnected){mvCancel();return}
+if(a.status!=='pendiente'){toast('Solo se pueden mover citas pendientes');MV.swallow=true;setTimeout(()=>{MV.swallow=false},400);mvCancel();return}
+const cal=p.b.closest('.cal'),body=cal.querySelector('.cbody'),cols=[].slice.call(body.querySelectorAll('.cc'));
+const br=p.b.getBoundingClientRect();
+MV.drag={a,b:p.b,body,cols,sheet:document.querySelector('.sheet'),t0:+body.dataset.t0,hp:+body.dataset.hp,
+s0:toMin(a.time),dur:Math.max(15,+a.dur||30),date0:a.date,col0:Math.max(0,cols.findIndex(c=>c.contains(p.b))),off:p.y-br.top,
+cx:p.x,cy:p.y,newDate:a.date,newMin:toMin(a.time)};
+MV.pre=null;
+p.b.classList.add('lift');
+try{if(navigator.vibrate)navigator.vibrate(18)}catch(e){}
+const tip=document.createElement('div');tip.className='mvtip';document.body.appendChild(tip);MV.tip=tip;
+mvPos(p.x,p.y);
+const loop=()=>{
+const D=MV.drag;if(!D)return;
+const r=D.sheet?D.sheet.getBoundingClientRect():{top:0,bottom:innerHeight};
+let sc=0;if(D.cy<r.top+70)sc=-10;else if(D.cy>r.bottom-70)sc=10;
+if(sc&&D.sheet){D.sheet.scrollTop+=sc;mvPos(D.cx,D.cy)}
+MV.raf=requestAnimationFrame(loop);
+};
+MV.raf=requestAnimationFrame(loop);
+}
+function mvPos(x,y){
+const D=MV.drag;if(!D)return;
+D.cx=x;D.cy=y;
+let ci=D.col0,shift=0;
+if(D.cols.length>1){
+ci=D.cols.findIndex(c=>{const r=c.getBoundingClientRect();return x>=r.left&&x<r.right});
+if(ci<0){const r0=D.cols[0].getBoundingClientRect();ci=x<r0.left?0:D.cols.length-1}
+}else{
+const r=D.cols[0].getBoundingClientRect();
+if(x<r.left-30)shift=-1;else if(x>r.right+30)shift=1;
+}
+const bt=D.body.getBoundingClientRect().top,H=D.body.getBoundingClientRect().height;
+const tmax=D.t0+H/D.hp*60-D.dur;
+let m=D.t0+Math.round(((y-bt-D.off)/D.hp*60)/15)*15;
+m=Math.max(D.t0,Math.min(m,Math.max(D.t0,Math.min(tmax,24*60-D.dur))));
+D.newMin=m;
+D.newDate=D.cols.length>1?(weekDays(S.agDay)[ci]||D.date0):addDays(D.date0,shift);
+const dx=D.cols.length>1?D.cols[ci].getBoundingClientRect().left-D.cols[D.col0].getBoundingClientRect().left:shift*20;
+D.b.style.transform='translate('+dx.toFixed(1)+'px,'+((m-D.s0)/60*D.hp).toFixed(1)+'px)';
+D.cols.forEach((c,i)=>c.classList.toggle('drop',D.cols.length>1&&i===ci));
+if(MV.tip){
+MV.tip.textContent=keyToDate(D.newDate).toLocaleDateString('es-ES',{weekday:'short',day:'numeric',month:'short'})+' · '+fromMin(m)+'–'+fromMin(m+D.dur);
+MV.tip.style.left=Math.max(6,Math.min(innerWidth-170,x-60))+'px';
+MV.tip.style.top=Math.max(6,y-64)+'px';
+}
+}
+function mvEnd(){
+const D=MV.drag;cancelAnimationFrame(MV.raf);
+if(D){D.b.classList.remove('lift');D.b.style.transform='';D.cols.forEach(c=>c.classList.remove('drop'))}
+if(MV.tip){MV.tip.remove();MV.tip=null}
+MV.drag=null;MV.swallow=true;setTimeout(()=>{MV.swallow=false},400);
+return D;
+}
+function mvDrop(){
+const D=mvEnd();if(!D)return;
+if(D.newDate===D.date0&&D.newMin===D.s0)return;
+const patch={date:D.newDate,time:fromMin(D.newMin)};
+const clash=findClash(Object.assign({},D.a,patch));
+dbPatch('appts',S.appts,D.a.id,patch).then(()=>{
+try{S.alerted&&S.alerted.delete(D.a.id)}catch(e){}
+S.remSig='';
+if(S.sheet==='agenda')renderAgenda();
+toast('Cita movida: '+keyToDate(patch.date).toLocaleDateString('es-ES',{weekday:'short',day:'numeric',month:'short'})+' a las '+patch.time+(clash?' · se solapa con '+(clash.client||'otra cita'):''));
+checkReminders();
+}).catch(()=>toast('No se pudo mover la cita'));
+}
+document.addEventListener('pointerdown',e=>{
+const b=e.target.closest&&e.target.closest('.cal .cb');
+if(!b||(e.pointerType==='mouse'&&e.button!==0))return;
+mvCancel();
+MV.pre={id:b.dataset.id,b,x:e.clientX,y:e.clientY};
+MV.t=setTimeout(mvStart,450);
+});
+document.addEventListener('pointermove',e=>{
+if(MV.drag){mvPos(e.clientX,e.clientY);return}
+if(MV.pre&&Math.hypot(e.clientX-MV.pre.x,e.clientY-MV.pre.y)>9)mvCancel();
+});
+document.addEventListener('pointerup',()=>{if(MV.drag)mvDrop();else mvCancel()});
+document.addEventListener('pointercancel',()=>{if(MV.drag)mvEnd();else mvCancel()});
+document.addEventListener('touchmove',e=>{if(MV.drag&&e.cancelable)e.preventDefault()},{passive:false});
+document.addEventListener('contextmenu',e=>{if(e.target.closest&&e.target.closest('.cal .cb'))e.preventDefault()});
+document.addEventListener('click',e=>{
+if(MV.swallow&&e.target.closest&&e.target.closest('.cal .cb')){e.stopImmediatePropagation();e.preventDefault()}
+},true);
 function renderSettings(){
 const c=S.cfg;
 const groups=CATS.map(cat=>{
