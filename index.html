@@ -387,6 +387,7 @@ input[type=file]{height:auto!important;padding:6px!important;font-size:13px!impo
       </div>
       <button class="btn primary" id="btnPay" data-act="pay" type="button" disabled>Cobrar</button>
     </div>
+    <button class="btn sm" id="btnDebt" data-act="debtnew" type="button" disabled>Dejar pendiente de cobro (deuda)</button>
   </section>
 </div>
 <div id="remind" class="remind" hidden></div>
@@ -429,7 +430,7 @@ const S={cfg:clone(DEFAULT),sales:[],cart:[],appts:[],apptId:null,ap:null,apCat:
 let cfgT=null;
 
 function normCfg(d){
-  const c=clone(DEFAULT);c.combos=[];c.buy=[];c.bonos=[];c.cierres=[];c.discreet=!!(d&&d.discreet);
+  const c=clone(DEFAULT);c.combos=[];c.buy=[];c.bonos=[];c.cierres=[];c.debts=[];c.discreet=!!(d&&d.discreet);
   if(d&&typeof d==='object'){
     if(typeof d.shop==='string'&&d.shop.trim())c.shop=d.shop;
     if(isFinite(d.tax))c.tax=+d.tax;
@@ -448,7 +449,8 @@ function normCfg(d){
     setExCats(d.exCats);setHomeCats(d.homeCats);
     if(Array.isArray(d.fixed))c.fixed=d.fixed.filter(i=>i&&i.name&&isFinite(i.amount)).map(i=>({id:String(i.id||('x'+Math.random().toString(36).slice(2,8))),name:String(i.name).slice(0,40),amount:r2(i.amount),per:['mes','trim','anio'].includes(i.per)?i.per:'mes',scope:i.scope==='casa'?'casa':'negocio',cat:String(i.cat||'')}));
     if(Array.isArray(d.combos))c.combos=d.combos.filter(i=>i&&i.name&&Array.isArray(i.items)).map(i=>({id:String(i.id||('c'+Math.random().toString(36).slice(2,8))),name:String(i.name).slice(0,40),price:r2(i.price),items:i.items.filter(x=>x&&x.id).map(x=>({id:String(x.id),qty:Math.max(1,Math.min(20,Math.floor(+x.qty||1)))}))}));
-    if(Array.isArray(d.bonos))c.bonos=d.bonos.filter(b=>b&&b.id&&b.name).map(b=>({id:String(b.id),name:String(b.name).slice(0,40),client:String(b.client||'').slice(0,40),kind:b.kind==='pack'?'pack':'saldo',paid:r2(b.paid),value:r2(b.value),uses:Math.max(0,Math.floor(+b.uses||0)),balance:Math.max(0,r2(b.balance)),created:+b.created||0,log:(Array.isArray(b.log)?b.log:[]).slice(-20).map(x=>({ts:+x.ts||0,delta:r2(x.delta),note:String(x.note||'').slice(0,30)}))}));
+    if(Array.isArray(d.bonos))c.bonos=d.bonos.filter(b=>b&&b.id&&b.name).map(b=>({id:String(b.id),name:String(b.name).slice(0,40),client:String(b.client||'').slice(0,40),kind:b.kind==='pack'?'pack':'saldo',paid:r2(b.paid),value:r2(b.value),uses:Math.max(0,Math.floor(+b.uses||0)),balance:Math.max(0,r2(b.balance)),created:+b.created||0,appt:String(b.appt||''),log:(Array.isArray(b.log)?b.log:[]).slice(-20).map(x=>({ts:+x.ts||0,delta:r2(x.delta),note:String(x.note||'').slice(0,30)}))}));
+    if(Array.isArray(d.debts))c.debts=d.debts.filter(x=>x&&x.id&&x.client&&Array.isArray(x.lines)).map(x=>({id:String(x.id),client:String(x.client).slice(0,40),lines:x.lines.map(l=>({id:String(l.id||''),name:String(l.name||'').slice(0,60),price:r2(l.price),qty:Math.max(1,Math.floor(+l.qty||1)),cat:String(l.cat||'')})),disc:r2(x.disc),tip:r2(x.tip),total:r2(x.total),rest:Math.max(0,r2(x.rest)),stylist:String(x.stylist||''),ts:+x.ts||0,day:String(x.day||''),apptId:String(x.apptId||''),log:(Array.isArray(x.log)?x.log:[]).slice(-20)})).slice(-300);
     if(Array.isArray(d.cierres))c.cierres=d.cierres.filter(x=>x&&x.day).map(x=>({day:String(x.day),expected:r2(x.expected),counted:r2(x.counted),diff:r2(x.diff),ts:+x.ts||0})).slice(-90);
     if(Array.isArray(d.buy))c.buy=d.buy.filter(i=>i&&i.name).map(i=>({id:String(i.id||('s'+Math.random().toString(36).slice(2,8))),name:String(i.name).slice(0,40),qty:String(i.qty||'').slice(0,20),sup:String(i.sup||'').slice(0,30),scope:i.scope==='casa'?'casa':'negocio',done:!!i.done}));
     if(['auto','claro','oscuro'].includes(d.theme))c.theme=d.theme;
@@ -550,6 +552,7 @@ function renderTotals(){
     else{ch.textContent='Faltan '+money(-d);ch.className='change short';can=false}
   }else ch.hidden=true;
   $('#btnPay').disabled=!can;
+  {const bd=$('#btnDebt');if(bd)bd.disabled=!(S.cart.length>0&&!S.busy)}
   $('#btnDiscType').textContent=S.disc.pct?'%':'€';
 }
 function renderMain(){renderTop();renderCats();renderGrid();renderLines();renderStylists();renderMethods();renderTotals();renderAbar()}
@@ -713,6 +716,7 @@ function renderSheet(){
   if(S.sheet==='shop')return renderShop();
   if(S.sheet==='remind2')return renderRemind2();
   if(S.sheet==='bonos')return renderBonos();
+  if(S.sheet==='debts')return renderDebts();
   if(S.sheet==='combos')return renderCombos();
   if(S.sheet==='cmbedit')return renderCmbEdit();
 }
@@ -778,6 +782,7 @@ function renderCaja(){
   shell(head('Caja del día')+bkNudge()+
     '<button class="btn" type="button" data-act="tickets">Ver todos los tickets</button>'+
     '<button class="btn" type="button" data-act="bonos">Bonos y tarjetas regalo</button>'+
+    '<button class="btn" type="button" data-act="debts">Deudas pendientes'+(debtSum(debtsList().filter(d=>d.rest>0))?' · '+money(debtSum(debtsList().filter(d=>d.rest>0))):'')+'</button>'+
     '<label class="fld">Día<input id="cjDay" type="date" value="'+S.viewDay+'"></label>'+
     '<div class="card"><div class="row big"><span class="muted">Total vendido</span><b class="num">'+money(c.total)+'</b></div>'+
       '<div class="row num"><span class="muted">Ventas</span><b>'+c.ok.length+'</b></div>'+
@@ -867,7 +872,7 @@ function renderAgenda(){
   const pend=list.filter(a=>a.status==='pendiente').length;
   const rows=list.map(a=>{
     const sale=a.saleId?S.sales.find(s=>s.id===a.saleId):null;
-    const tag=a.status==='cobrada'?'<span class="tag ok">Cobrada'+(sale?' · '+money(sale.total):'')+'</span>':a.status==='cancelada'?'<span class="tag off">Cancelada</span>':'<span class="tag">Pendiente</span>';
+    const tag=apStateTag(a,sale);
     const id=esc(a.id);
     let acts='';
     if(a.status==='pendiente'){
@@ -932,6 +937,7 @@ function renderApptForm(){
     '<label class="fld">Cliente<input id="apClient" list="dlClients" type="text" value="'+esc(a.client)+'" placeholder="Nombre" autocomplete="off"></label>'+
     '<div id="apInfo">'+apClientInfoInner(a)+'</div>'+
     '<div class="card"><h3>Servicios</h3><div class="chips">'+chips+'</div><div class="chips">'+pick+'</div>'+qaHtml()+'</div>'+
+    apAntCard(a)+
     '<div class="card num"><h3>En la cita</h3>'+sel+'<div class="row"><span class="muted">Total estimado</span><b>'+money(apTotal(a))+'</b></div></div>'+
     '<label class="fld">Nota<input id="apNote" type="text" value="'+esc(a.note)+'" placeholder="Ej. alergia al tinte" autocomplete="off"></label>'+
     (clash?'<div class="warnbox">Se solapa con '+esc(clash.client||'otra cita')+' ('+esc(clash.time)+'–'+esc(apEnd(clash))+'). Pulsa Guardar otra vez para confirmarla igualmente.</div>':'')+
@@ -1040,7 +1046,7 @@ function renderClients(){
   shell(head('Clientes')+
     '<div class="erow st"><input id="clNew" placeholder="Nombre del nuevo cliente" autocomplete="off"><button class="btn sm primary" type="button" data-act="clnew">Añadir</button></div>'+
     '<label class="fld">Buscar<input id="clQ" type="search" value="'+esc(S.cq)+'" placeholder="Nombre o teléfono" autocomplete="off"></label>'+
-    '<button class="btn" type="button" data-act="bonos">Bonos y tarjetas regalo</button>'+backCard()+'<div class="muted small num">'+S.clients.length+(S.clients.length===1?' cliente':' clientes')+'</div>'+
+    '<button class="btn" type="button" data-act="bonos">Bonos y tarjetas regalo</button><button class="btn" type="button" data-act="debts">Deudas pendientes</button>'+backCard()+'<div class="muted small num">'+S.clients.length+(S.clients.length===1?' cliente':' clientes')+'</div>'+
     '<div class="card list" id="clList">'+clListHtml()+'</div>');
 }
 function renderClient(){
@@ -1065,7 +1071,7 @@ function renderClient(){
       '<div><button class="btn sm" type="button" data-act="techficha" data-id="'+esc(f.id)+'">Editar</button></div></div>';
   }).join('')||'<div class="muted">Todavía no hay visitas ni fichas.</div>';
   shell('<div class="sh"><h2>Cliente</h2><button class="btn sm" type="button" data-act="clback">Volver</button></div>'+
-    avatarCard(c)+
+    avatarCard(c)+debtWarn(c.name)+
     '<label class="fld">Nombre<input data-cf="name" value="'+esc(c.name)+'" autocomplete="off"></label>'+
     '<div class="kg num">'+
       '<div class="tile2"><span>Última visita</span><b>'+(st.last?fmtDate(st.last.day):'—')+'</b>'+(st.last?'<small>Se cobró '+money(st.last.total)+'</small>':'')+'</div>'+
@@ -3606,7 +3612,7 @@ async function bonoAfterSale(sale){
     const id=String(l.id||'');
     if(id.startsWith('bono_')&&S.pendBono&&S.pendBono.line===id){
       const p=S.pendBono;
-      bonosList().push({id:id.slice(5),name:p.name,client:sale.client||p.client||'',kind:p.kind,paid:r2(l.price),value:p.value,uses:p.uses,balance:p.kind==='pack'?p.uses:p.value,created:Date.now(),log:[]});
+      bonosList().push({id:id.slice(5),name:p.name,client:sale.client||p.client||'',kind:p.kind,paid:r2(l.price),value:p.value,uses:p.uses,balance:p.kind==='pack'?p.uses:p.value,created:Date.now(),log:[],appt:p.appt||''});
       S.pendBono=null;ch=true;
     }else if(id.startsWith('bu_')){
       const b=bonosList().find(x=>x.id===id.slice(3));
@@ -3665,7 +3671,7 @@ function cjSave(){
 /* --- Avisos de la ficha dentro de la cita --- */
 function apClientInfoInner(a){
   const c=a&&findClient(a.client);if(!c)return '';
-  let h='';
+  let h=debtWarn(c.name);
   if(c.alerts)h+='<div class="warnbox">⚠ '+esc(c.alerts)+'</div>';
   const st=clientStats(c.id),cand=[];
   st.visits.forEach(s=>{if(s.tech)cand.push({t:s.ts,x:s.tech})});
@@ -3712,6 +3718,139 @@ function renderBonoAdj(){
 function xtField(t){
   if(t.id==='bnAdjV'){S.bnAdjV=t.value;return true}
   return bnField(t);
+}
+/* ===== Deudas (pendiente de cobro) y anticipos de cita ===== */
+const debtsList=()=>S.cfg.debts||(S.cfg.debts=[]);
+const debtOpen=id=>debtsList().find(d=>d.id===id&&d.rest>0);
+const debtsOf=name=>{const k=normName(name);return k?debtsList().filter(d=>d.rest>0&&normName(d.client)===k):[]};
+const debtSum=l=>r2(l.reduce((a,d)=>a+d.rest,0));
+const debtLabel=d=>d.lines.map(l=>(l.qty>1?l.qty+'× ':'')+l.name).join(', ').slice(0,70);
+function debtWarn(name){const l=debtsOf(name);return l.length?'<div class="warnbox">Debe '+money(debtSum(l))+(l.length>1?' ('+l.length+' deudas)':'')+'</div>':''}
+const antOf=id=>id?bonosList().filter(b=>b.appt===id&&b.balance>0):[];
+function apStateTag(a,sale){
+  const ant=antOf(a.id),at=ant.length?' <span class="tag ok">Anticipo '+money(r2(ant.reduce((s,b)=>s+b.balance,0)))+'</span>':'';
+  if(a.debtId){const d=debtsList().find(x=>x.id===a.debtId);if(d&&d.rest>0)return '<span class="tag off">Debe '+money(d.rest)+'</span>'}
+  if(a.status==='cobrada')return '<span class="tag ok">Cobrada'+(sale?' · '+money(sale.total):'')+'</span>';
+  if(a.status==='cancelada')return '<span class="tag off">Cancelada</span>';
+  return '<span class="tag">Pendiente</span>'+at;
+}
+function apAntCard(a){
+  if(!a||!a.id)return '<div class="muted small">Guarda la cita para poder cobrar un anticipo.</div>';
+  const ant=antOf(a.id);
+  return '<div class="card"><h3>Pago anticipado</h3>'+
+    (ant.length?ant.map(b=>'<div class="row num"><span>Anticipo pagado</span><b>'+money(b.balance)+'</b></div>').join('')+'<div class="muted small">Se descuenta solo al cobrar esta cita.</div>':'')+
+    '<div class="two"><label class="fld">Importe (€)<input id="antAmt" inputmode="decimal" value="'+esc(S.antAmt||'')+'" placeholder="0,00" autocomplete="off"></label>'+
+    '<button class="btn primary" type="button" data-act="antnew" style="align-self:end">Cobrar anticipo</button></div></div>';
+}
+/* --- Dejar un ticket pendiente --- */
+async function debtNew(){
+  if(!S.cart.length)return;
+  const client=S.client.trim();
+  if(!client){toast('Escribe el nombre de la clienta para apuntar la deuda');return}
+  const c=calc(),now=Date.now(),id='d'+now;
+  const d={id,client,lines:S.cart.map(l=>({id:l.id,name:l.name,price:l.price,qty:l.qty,cat:l.cat||''})),disc:c.disc,tip:c.tip,total:c.total,rest:c.total,stylist:S.stylist||'',ts:now,day:dayKey(now),apptId:S.apptId||'',log:[]};
+  if(d.total<=0){toast('El total es 0: no hay nada que apuntar');return}
+  debtsList().push(d);
+  try{await ensureClient(client)}catch(e){}
+  const apId=S.apptId;S.apptId=null;
+  if(apId){try{await patchAppt(apId,{status:'cobrada',debtId:id,saleId:''})}catch(e){}}
+  S.cart=[];S.disc.val='';S.tip='';S.given='';S.client='';S.pendDebt=null;
+  ['#fDisc','#fTip','#fGiven','#fClient'].forEach(q=>{const el=$(q);if(el)el.value=''});
+  saveCfg();renderGrid();renderLines();renderTotals();renderTop();renderAbar();
+  toast('Apuntado: '+client+' debe '+money(d.total));
+}
+function debtLoad(id,partial){
+  const d=debtOpen(id);if(!d)return;
+  if(S.cart.length||S.apptId){toast('Termina o vacía el ticket actual primero');return}
+  if(partial!=null){
+    const v=r2(num(partial));
+    if(v<=0){toast('Escribe cuánto abona');return}
+    if(v>d.rest){toast('No puede ser más de lo que debe ('+money(d.rest)+')');return}
+    S.cart=[{id:'dp_'+d.id,name:'Abono deuda: '+debtLabel(d).slice(0,30),price:v,qty:1,cat:'Deudas'}];
+  }else if(d.rest===d.total){
+    S.cart=d.lines.map(l=>({id:l.id,name:l.name,price:l.price,qty:l.qty,cat:l.cat}));
+    S.disc.val=d.disc?String(d.disc).replace('.',','):'';S.disc.pct=false;S.tip=d.tip?String(d.tip).replace('.',','):'';
+    S.pendDebt=d.id;
+  }else S.cart=[{id:'dp_'+d.id,name:'Resto de deuda: '+debtLabel(d).slice(0,30),price:d.rest,qty:1,cat:'Deudas'}];
+  S.client=d.client;
+  if(S.cfg.stylists.includes(d.stylist))S.stylist=d.stylist;
+  closeSheet();renderMain();
+  const f=$('#fClient');if(f)f.value=S.client;
+  const fd=$('#fDisc');if(fd)fd.value=S.disc.val;const ft=$('#fTip');if(ft)ft.value=S.tip;
+  renderTotals();toast('Elige la forma de pago y cobra');
+}
+async function debtAfterSale(sale){
+  let ch=false;
+  (sale.lines||[]).forEach(l=>{
+    const m=/^dp_(.+)$/.exec(String(l.id||'')),d=m&&debtsList().find(x=>x.id===m[1]);
+    if(d){d.rest=r2(Math.max(0,d.rest-l.price*l.qty));(d.log=d.log||[]).push({ts:Date.now(),amt:r2(l.price*l.qty),n:sale.n});ch=true}
+  });
+  if(S.pendDebt){
+    const d=debtsList().find(x=>x.id===S.pendDebt);
+    if(d&&normName(d.client)===normName(sale.client)){d.rest=0;(d.log=d.log||[]).push({ts:Date.now(),amt:sale.total,n:sale.n});ch=true}
+    S.pendDebt=null;
+  }
+  if(ch){
+    for(const d of debtsList()){if(d.rest<=0&&d.apptId){try{await patchAppt(d.apptId,{debtId:'',saleId:sale.id})}catch(e){}d.apptId=''}}
+    saveCfg();
+  }
+}
+function renderDebts(){
+  const open=debtsList().filter(d=>d.rest>0).sort((a,b)=>a.ts-b.ts),by={};
+  open.forEach(d=>{(by[d.client]=by[d.client]||[]).push(d)});
+  const names=Object.keys(by).sort((a,b)=>debtSum(by[b])-debtSum(by[a]));
+  const cards=names.map(n=>'<div class="card num"><div class="row"><h3>'+esc(n)+'</h3><b>'+money(debtSum(by[n]))+'</b></div>'+
+    by[n].map(d=>{
+      const k=esc(d.id),ask=S.dbAsk===d.id;
+      return '<div class="hist"><div class="row small"><span><b>'+fmtDate(d.day)+'</b> '+esc(debtLabel(d))+'</span><b>'+money(d.rest)+'</b></div>'+
+        (d.rest<d.total?'<div class="muted small">De '+money(d.total)+', ya abonado '+money(r2(d.total-d.rest))+'</div>':'')+
+        '<div class="two"><input data-dbk="'+k+'" inputmode="decimal" value="'+esc((S.dbAmt||{})[d.id]||'')+'" placeholder="Abonar parte (€)" autocomplete="off" aria-label="Importe a abonar"><button class="btn sm" type="button" data-act="dbpart" data-id="'+k+'">Abonar</button></div>'+
+        '<div class="row"><span></span><span>'+(ask
+          ?'<span class="small">¿Borrar la deuda?</span> <button class="btn sm danger" type="button" data-act="dbdelyes" data-id="'+k+'">Sí</button> <button class="btn sm" type="button" data-act="dbdelno">No</button>'
+          :'<button class="btn sm primary" type="button" data-act="dball" data-id="'+k+'">Cobrar '+(d.rest<d.total?'el resto':'todo')+'</button> <button class="btn sm danger" type="button" data-act="dbdel" data-id="'+k+'">Perdonar</button>')+'</span></div></div>';
+    }).join('')+'</div>').join('')||'<div class="muted">Nadie debe nada. 🎉</div>';
+  shell(head('Deudas pendientes')+
+    '<div class="tile2 num"><span>Total pendiente de cobro</span><b>'+money(debtSum(open))+'</b><small>'+open.length+(open.length===1?' deuda':' deudas')+'</small></div>'+
+    '<div class="muted small">Para apuntar una: arma el ticket, escribe el nombre de la clienta y pulsa «Dejar pendiente de cobro». No cuenta como ingreso ni en la caja hasta que pague; entra el día que cobres.</div>'+cards);
+}
+function dbField(t){
+  if(t.dataset&&t.dataset.dbk!==undefined){(S.dbAmt=S.dbAmt||{})[t.dataset.dbk]=t.value;return true}
+  if(t.id==='antAmt'){S.antAmt=t.value;return true}
+  return false;
+}
+function dbAction(a,d){
+  if(a==='debtnew'){debtNew();return true}
+  if(a==='debts'){S.dbAsk=null;openSheet('debts');return true}
+  if(a==='dball'){debtLoad(d.id);return true}
+  if(a==='dbpart'){debtLoad(d.id,(S.dbAmt||{})[d.id]);return true}
+  if(a==='dbdel'){S.dbAsk=d.id;renderDebts();return true}
+  if(a==='dbdelno'){S.dbAsk=null;renderDebts();return true}
+  if(a==='dbdelyes'){
+    const x=debtsList().find(v=>v.id===d.id);
+    if(x){x.rest=0;(x.log=x.log||[]).push({ts:Date.now(),amt:0,n:0})}
+    S.dbAsk=null;saveCfg();renderDebts();return true;
+  }
+  if(a==='antnew'){
+    const ap=S.ap,amt=r2(num(S.antAmt));
+    if(!ap||!ap.id)return true;
+    if(amt<=0){toast('Escribe el importe del anticipo');return true}
+    if(S.cart.length||S.apptId){toast('Termina o vacía el ticket actual antes');return true}
+    const id='b'+Date.now(),line='bono_'+id,nm='Anticipo '+fmtDate(ap.date);
+    S.cart=[{id:line,name:'Anticipo cita '+fmtDate(ap.date)+(ap.client?' · '+ap.client:''),price:amt,qty:1,cat:'Bonos'}];
+    S.pendBono={line,name:nm,client:cleanName(ap.client||''),kind:'saldo',value:amt,uses:0,appt:ap.id};
+    S.client=ap.client||'';S.antAmt='';S.ap=null;
+    closeSheet();renderMain();const f=$('#fClient');if(f)f.value=S.client;
+    toast('Cobra el anticipo: elige efectivo, tarjeta o Bizum');return true;
+  }
+  return false;
+}
+function autoAnticipo(ap){
+  const pos=r2(S.cart.filter(l=>l.price>0).reduce((s,l)=>s+l.price*l.qty,0));let msg='';
+  antOf(ap.id).forEach(b=>{
+    const amt=r2(Math.min(pos,b.balance));
+    if(amt>0){S.cart.push({id:'bu_'+b.id,name:'Anticipo pagado',price:-amt,qty:1,cat:'Bonos'});msg='Anticipo descontado: −'+money(amt)}
+  });
+  return msg;
 }
 /* Ajustes */
 function renderSettings(){
@@ -3767,6 +3906,7 @@ async function pay(){
   catch(e){S.busy=false;renderTotals();toast('No se pudo guardar la venta. Inténtalo otra vez.');return}
   S.busy=false;
   try{await bonoAfterSale(sale)}catch(e){}
+  try{await debtAfterSale(sale)}catch(e){}
   let stockMsg='';
   try{stockMsg=await applySaleStock(sale)}catch(e){}
   const apId=S.apptId;S.apptId=null;
@@ -3834,10 +3974,11 @@ document.addEventListener('click',async e=>{
     S.cart=ap.items.map(l=>({id:l.id,name:l.name,price:l.price,qty:l.qty,cat:l.cat||''}));
     S.apptId=ap.id;S.client=ap.client||'';$('#fClient').value=S.client;
     if(S.cfg.stylists.includes(ap.stylist))S.stylist=ap.stylist;
+    {const am=autoAnticipo(ap);if(am)toast(am)}
     closeSheet();renderMain();
   }
   else if(a==='unlink'){
-    S.apptId=null;S.cart=[];S.client='';$('#fClient').value='';
+    S.apptId=null;S.pendDebt=null;S.cart=[];S.client='';$('#fClient').value='';
     renderGrid();renderLines();renderTotals();renderAbar();
   }
   else if(a==='close'){const was=S.sheet;closeSheet();if(was==='settings')renderMain()}
@@ -3905,7 +4046,7 @@ document.addEventListener('click',e=>{
   const b=e.target.closest('[data-act]');if(!b)return;
   const a=b.dataset.act,d=b.dataset;
   if(/^ap/.test(a))setTimeout(checkReminders,150);
-  if(clAction(a,d)||exAction(a,d)||anAction(a,d)||stAction(a,d)||seAction(a,d)||remAction(a,d)||waAction(a,d)||photoAction(a,d)||teamAction(a,d)||colorAction(a,d)||calAction(a,d)||fxAction(a,d)||labAction(a,d)||guideAction(a,d)||cmbAction(a,d)||lookAction(a,d)||tkAction(a,d)||calcAction(a,d)||qaAction(a,d)||shAction(a,d)||xtAction(a,d))return;
+  if(clAction(a,d)||exAction(a,d)||anAction(a,d)||stAction(a,d)||seAction(a,d)||remAction(a,d)||waAction(a,d)||photoAction(a,d)||teamAction(a,d)||colorAction(a,d)||calAction(a,d)||fxAction(a,d)||labAction(a,d)||guideAction(a,d)||cmbAction(a,d)||lookAction(a,d)||tkAction(a,d)||calcAction(a,d)||qaAction(a,d)||shAction(a,d)||xtAction(a,d)||dbAction(a,d))return;
   if(a==='bkexport')bkExport();
   else if(a==='bkcopy')bkCopy();
   else if(a==='bkgo')bkRestore();
@@ -3920,7 +4061,7 @@ document.addEventListener('input',e=>{
   if(t.dataset&&t.dataset.rc)return;
   if(stField(t))return;
   if(t.id==='clQ'){S.cq=t.value;const l=$('#clList');if(l)l.innerHTML=clListHtml();return}
-  if(exField(t)||seField(t)||fxField(t)||labField(t)||cmbField(t)||tkField(t)||calcField(t)||shField(t)||xtField(t))return;
+  if(exField(t)||seField(t)||fxField(t)||labField(t)||cmbField(t)||tkField(t)||calcField(t)||shField(t)||xtField(t)||dbField(t))return;
   if(S.tech&&(t.id==='tcText'||t.id==='tcDate'))S.tech[t.id==='tcText'?'text':'date']=t.value;
 });
 document.addEventListener('change',e=>{
